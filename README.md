@@ -3,6 +3,8 @@
 An AI engineering portfolio application for exploring how website articles relate,
 reviewing internal-link opportunities and comparing potentially overlapping content.
 
+**New collaborator? [Start here](docs/collaborator-onboarding.md).**
+
 **Live demo:** [analyser.alichaytou.com](https://analyser.alichaytou.com)
 
 The live demo runs on a **2 GB AWS Lightsail instance in Sydney**, as reported by
