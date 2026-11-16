@@ -87,8 +87,8 @@ Normal tests use controlled fixtures and a deterministic model test double. They
 not establish real-model quality or public-host capacity. Linux/root-only firewall
 checks and privileged Windows checks need the appropriate environment. Existing
 historical benchmarks and model evaluation are separate workflows, not steps to rerun
-for every documentation change. See [the public-release review](docs/public-release-review.md)
-for actual checks, failures, limitations and publication gates.
+for every documentation change. See [the historical release review](docs/public-release-review.md)
+for recorded checks, failures and limitations; the source repository is currently private.
 
 ## Deployment and limits
 
@@ -119,7 +119,7 @@ AI-assisted and provisional judgements; do not describe them as independently
 validated ground truth. Most real article bodies and generated reviewer packets live
 under ignored `runtime/` and are not supplied in a fresh clone. Some evaluation scripts
 therefore require private authorised caches and cannot reproduce those results from
-public files alone. Permission to evaluate a site is not redistribution permission.
+tracked files alone. Permission to evaluate a site is not redistribution permission.
 
 [Architecture](docs/architecture.md), [development journal](docs/development-journal.md),
 [security findings](docs/phase4e-security-review.md) and
@@ -132,4 +132,4 @@ Original project code is licensed under the [MIT License](LICENSE), copyright
 2026 Ali Chaytou. Third-party packages, model weights, fonts and website material
 retain their own terms; MIT does not relicense them. Instrument Sans includes its
 [SIL Open Font License](web/fonts/OFL.txt). Publication-rights uncertainties are
-listed in the release review and must be resolved before making the repository public.
+documented in the historical release review, which records the earlier publication assessment.
