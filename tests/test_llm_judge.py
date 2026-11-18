@@ -2,6 +2,7 @@ import json
 import hashlib
 
 import pytest
+import httpx
 
 from scripts import llm_judge as judge
 
@@ -116,6 +117,32 @@ def test_retry_cannot_exceed_actual_request_budget():
     with pytest.raises(RuntimeError, match='budget exhausted'):
         judge.request(client, 'mock', 'rubric', 'article', 'search',
                       {'requests': 1, 'tokens': 10000})
+    assert len(client.calls) == 1
+
+
+def test_http_failure_records_only_safe_status_and_exits_nonzero(tmp_path, frozen_fixture):
+    class DeniedReply:
+        status_code = 403
+
+        def raise_for_status(self):
+            request = httpx.Request('POST', 'https://api.openai.com/v1/responses')
+            raise httpx.HTTPStatusError('private upstream detail', request=request,
+                                        response=httpx.Response(403, request=request))
+
+    class DeniedClient(Client):
+        def post(self, url, json):
+            self.calls.append((url, json))
+            return DeniedReply()
+
+    output = tmp_path / 'failed.jsonl'
+    client = DeniedClient(None)
+    args = ['--task', 'search', '--limit', '1', '--repetitions', '1', '--model', 'mock-model',
+            '--articles', str(frozen_fixture['prepared.json']), '--output', str(output),
+            '--max-requests', '1', '--max-tokens', '10000', '--yes']
+    assert judge.main(args, client=client) == 1
+    row = json.loads(output.read_text(encoding='utf-8').splitlines()[0])
+    assert row['http_status'] == 403 and row['error_type'] == 'HTTPStatusError'
+    assert 'raw_response' not in row and row['judgement'] is None
     assert len(client.calls) == 1
 
 

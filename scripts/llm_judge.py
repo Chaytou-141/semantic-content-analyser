@@ -265,6 +265,8 @@ def main(argv=None, client=None):
         client = httpx.Client(headers={'Authorization': f'Bearer {key}'}, timeout=45)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     remaining = {'requests': args.max_requests, 'tokens': args.max_tokens}
+    failures = 0
+    budget_exhausted = False
     for e, n in jobs:
         system, user = prompt(e, n, dataset_hash)
         try:
@@ -275,11 +277,20 @@ def main(argv=None, client=None):
                    'judgement': judgement}
         except Exception as exc:
             if isinstance(exc, RuntimeError) and str(exc).startswith('Hard request/token budget exhausted'):
-                print('Budget reached; resume later with a new budget.'); break
+                print('Budget reached; resume later with a new budget.')
+                budget_exhausted = True
+                break
+            failures += 1
             row = {'dataset_hash': dataset_hash, 'example_id': e['id'], 'task': e['task'],
                    'repetition': n, 'model': args.model, 'rubric_version': VERSION,
                    'timestamp': datetime.now(timezone.utc).isoformat(), 'error_type': type(exc).__name__,
                    'judgement': None}
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            if type(status) is int and 100 <= status <= 599:
+                row['http_status'] = status
+                print(f'Judgement request failed with HTTP {status}; no valid judgement was saved.')
+            else:
+                print(f'Judgement request failed ({type(exc).__name__}); no valid judgement was saved.')
             if isinstance(exc, MalformedResponse):
                 row['raw_response'] = exc.raw
         with args.output.open('a', encoding='utf-8') as handle:
@@ -302,8 +313,10 @@ def main(argv=None, client=None):
                 report['disagreements'].append({'example_id': e['id'], 'human_screened': labels[e['id']], 'judge': outcome['decision']})
     report_path = args.output.with_suffix('.report.json')
     report_path.write_text(json.dumps(report, indent=2), encoding='utf-8')
-    print(f'Wrote {args.output} and {report_path}; {len(report["disagreements"])} screened-label disagreements.')
-    return 0
+    print(f'Wrote {args.output} and {report_path}; {failures} failed request(s), '
+          f'{len(report["unresolved"])} unresolved example(s), '
+          f'{len(report["disagreements"])} screened-label disagreements.')
+    return 1 if failures or budget_exhausted else 0
 
 
 if __name__ == '__main__':
