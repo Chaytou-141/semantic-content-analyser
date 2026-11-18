@@ -165,19 +165,23 @@ def request(client, model, system, user, task, remaining=None):
                 raise RuntimeError('Hard request/token budget exhausted before API call.')
             remaining['requests'] -= 1
             remaining['tokens'] -= estimate
+        can_retry = attempt < 2 and (remaining is None or
+                                     (remaining['requests'] >= 1 and remaining['tokens'] >= estimate))
         try:
             response = client.post('https://api.openai.com/v1/responses', json=payload)
-            if response.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+            if response.status_code in (429, 500, 502, 503, 504) and can_retry:
                 time.sleep(min(2 ** attempt, 4)); continue
             response.raise_for_status()
             raw = response.json()
             try:
                 return raw, extract_response(raw, task)
             except (ValueError, KeyError, TypeError):
-                if attempt == 2:
+                if not can_retry:
                     raise MalformedResponse(raw)
+        except MalformedResponse:
+            raise
         except (ValueError, KeyError, TypeError):
-            if attempt == 2:
+            if not can_retry:
                 raise
             time.sleep(min(2 ** attempt, 4))
     raise RuntimeError('Response unavailable after retries.')

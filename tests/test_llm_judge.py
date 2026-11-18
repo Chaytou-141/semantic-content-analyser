@@ -114,9 +114,29 @@ def test_budget_rejects_before_requests(tmp_path, frozen_fixture):
 
 def test_retry_cannot_exceed_actual_request_budget():
     client = Client({'status': 'completed', 'output': []})
-    with pytest.raises(RuntimeError, match='budget exhausted'):
+    with pytest.raises(judge.MalformedResponse):
         judge.request(client, 'mock', 'rubric', 'article', 'search',
                       {'requests': 1, 'tokens': 10000})
+    assert len(client.calls) == 1
+
+
+def test_retryable_http_failure_is_preserved_when_budget_allows_one_call(tmp_path, frozen_fixture):
+    class LimitedClient(Client):
+        def post(self, url, json):
+            self.calls.append((url, json))
+            request = httpx.Request('POST', url)
+            return httpx.Response(429, request=request,
+                                  json={'error': {'code': 'rate_limit_exceeded',
+                                                  'type': 'rate_limit_error'}})
+
+    output = tmp_path / 'limited.jsonl'
+    client = LimitedClient(None)
+    assert judge.main(['--task', 'search', '--limit', '1', '--repetitions', '1',
+                       '--model', 'mock-model', '--articles', str(frozen_fixture['prepared.json']),
+                       '--output', str(output), '--max-requests', '1',
+                       '--max-tokens', '10000', '--yes'], client=client) == 1
+    row = json.loads(output.read_text(encoding='utf-8').splitlines()[0])
+    assert row['http_status'] == 429 and row['api_error_code'] == 'rate_limit_exceeded'
     assert len(client.calls) == 1
 
 
