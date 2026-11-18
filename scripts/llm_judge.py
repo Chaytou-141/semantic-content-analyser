@@ -7,6 +7,7 @@ import json
 import math
 import os
 import random
+import re
 import statistics
 import sys
 import time
@@ -128,6 +129,27 @@ def extract_response(response, task):
     if len(texts) != 1:
         raise ValueError('Expected exactly one output text.')
     return validate(json.loads(texts[0]), task)
+
+
+def safe_http_error(exc):
+    """Keep only short API error identifiers, never message/body or request text."""
+    response = getattr(exc, 'response', None)
+    status = getattr(response, 'status_code', None)
+    if type(status) is not int or not 100 <= status <= 599:
+        return {}
+    result = {'http_status': status}
+    try:
+        error = response.json().get('error', {})
+    except (ValueError, AttributeError, TypeError):
+        return result
+    if not isinstance(error, dict):
+        return result
+    for source, destination in [('code', 'api_error_code'), ('type', 'api_error_type'),
+                                ('param', 'api_error_param')]:
+        value = error.get(source)
+        if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', value):
+            result[destination] = value
+    return result
 
 
 def request(client, model, system, user, task, remaining=None):
@@ -285,10 +307,15 @@ def main(argv=None, client=None):
                    'repetition': n, 'model': args.model, 'rubric_version': VERSION,
                    'timestamp': datetime.now(timezone.utc).isoformat(), 'error_type': type(exc).__name__,
                    'judgement': None}
-            status = getattr(getattr(exc, 'response', None), 'status_code', None)
-            if type(status) is int and 100 <= status <= 599:
-                row['http_status'] = status
-                print(f'Judgement request failed with HTTP {status}; no valid judgement was saved.')
+            details = safe_http_error(exc)
+            row.update(details)
+            if 'http_status' in details:
+                identifiers = ', '.join(f'{key}={details[key]}' for key in
+                                        ['api_error_code', 'api_error_type', 'api_error_param']
+                                        if key in details)
+                suffix = f' ({identifiers})' if identifiers else ''
+                print(f'Judgement request failed with HTTP {details["http_status"]}{suffix}; '
+                      'no valid judgement was saved.')
             else:
                 print(f'Judgement request failed ({type(exc).__name__}); no valid judgement was saved.')
             if isinstance(exc, MalformedResponse):

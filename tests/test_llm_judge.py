@@ -127,7 +127,11 @@ def test_http_failure_records_only_safe_status_and_exits_nonzero(tmp_path, froze
         def raise_for_status(self):
             request = httpx.Request('POST', 'https://api.openai.com/v1/responses')
             raise httpx.HTTPStatusError('private upstream detail', request=request,
-                                        response=httpx.Response(403, request=request))
+                                        response=httpx.Response(403, request=request,
+                                            json={'error': {'code': 'invalid_json_schema',
+                                                            'type': 'invalid_request_error',
+                                                            'param': 'text.format.schema',
+                                                            'message': 'SECRET ARTICLE TEXT'}}))
 
     class DeniedClient(Client):
         def post(self, url, json):
@@ -142,6 +146,9 @@ def test_http_failure_records_only_safe_status_and_exits_nonzero(tmp_path, froze
     assert judge.main(args, client=client) == 1
     row = json.loads(output.read_text(encoding='utf-8').splitlines()[0])
     assert row['http_status'] == 403 and row['error_type'] == 'HTTPStatusError'
+    assert row['api_error_code'] == 'invalid_json_schema'
+    assert row['api_error_param'] == 'text.format.schema'
+    assert 'SECRET ARTICLE TEXT' not in output.read_text(encoding='utf-8')
     assert 'raw_response' not in row and row['judgement'] is None
     assert len(client.calls) == 1
 
