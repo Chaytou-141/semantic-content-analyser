@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from .config import ROOT, Settings
 from .collections import PreflightUnavailable
 from .engine import AnalysisEngine
-from .schemas import (Article, ImportRequest, LinkRequest, LoginRequest, OverlapRequest,
+from .schemas import (Article, ClusterRequest, ClusterPillarRequest, ClusterPairRequest, ContentIdeasRequest, ContentIdeaDecisionRequest, ImportRequest, LinkRequest, LoginRequest, OverlapRequest,
                       ReviewRequest, SearchRequest, FetchRequest, WebsiteStart, WebsiteAction,
                       WebsiteSelection, WebsiteImport)
 from .storage import Store, demo_articles, parse_csv
@@ -31,6 +31,7 @@ from .fetch_policy import FetchError
 from .websites import WebsiteService
 from .demo_limits import DemoLimits
 from .egress_status import policy_status
+from .content_ideas import ExportError, suggest_topics
 import sqlite3
 from typing import Literal
 
@@ -224,7 +225,8 @@ def create_app(settings=None, engine=None, fetcher=None):
             def ownership_guard():
                 if manager and manager._expired(entry):
                     raise HTTPException(410, "Temporary workspace expired. Reload to start a new one.")
-                if manager and (request.url.path.startswith('/api/articles') or request.url.path in {'/api/reviews','/api/website/import'}):
+                if manager and (request.url.path.startswith('/api/articles') or request.url.path in {
+                        '/api/reviews', '/api/website/import', '/api/content-ideas/save', '/api/content-ideas/decision'}):
                     # May run inside a SQLite transaction. Never take manager.lock:
                     # an acquiring request can hold it while updating last-used metadata.
                     manager.check_storage(entry)
@@ -397,6 +399,136 @@ def create_app(settings=None, engine=None, fetcher=None):
             return report_snapshot(entry, "overlaps", {"pairs": entry.engine.overlaps(entry.store.articles(), data.method, data.threshold, data.limit),
                     "collection_revision": entry.store.revision(),
                     "notice": "Similarity is a review signal. It does not establish identical intent, cannibalisation or merge eligibility."}, data.model_dump(), control)
+        return await execute(request, operation)
+
+    @app.post("/api/clusters")
+    async def clusters(data: ClusterRequest, request: Request):
+        def operation(entry, control):
+            collection = entry.store.articles()
+            revision = entry.store.revision()
+            excluded = entry.store.cluster_exclusions(revision)
+            groups = entry.engine.clusters(collection, data.threshold, control.check, excluded)
+            chosen = entry.store.cluster_pillars(revision)
+            for group in groups:
+                selected = chosen.get(group['id'])
+                if selected in {member['id'] for member in group['members']}:
+                    group['pillar_id'] = selected
+            return {'groups': groups, 'excluded_pairs': [{'first_id': a, 'second_id': b} for a, b in excluded],
+                    'collection_revision': revision, 'threshold': data.threshold,
+                    'article_count': len(collection), 'method': 'embeddings',
+                    'notice': 'Groups reflect article-level text similarity. They do not establish reader intent, a pillar, or duplicate content.'}
+        return await execute(request, operation)
+
+    @app.post('/api/content-ideas')
+    async def content_ideas(data: ContentIdeasRequest, request: Request):
+        def operation(entry, control):
+            try:
+                result = suggest_topics(entry.store.articles(), data.queries_csv,
+                                        data.pages_csv, data.planner_csv, control.check,
+                                        data.page_report_zip_base64)
+            except ExportError as error:
+                raise HTTPException(422, str(error)) from error
+            return {**result, 'collection_revision': entry.store.revision()}
+        result = await execute(request, operation)
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/content-ideas/save')
+    async def save_content_ideas(data: ContentIdeasRequest, request: Request):
+        def operation(entry, control):
+            try:
+                result = suggest_topics(entry.store.articles(), data.queries_csv,
+                                        data.pages_csv, data.planner_csv, control.check,
+                                        data.page_report_zip_base64)
+            except ExportError as error:
+                raise HTTPException(422, str(error)) from error
+            texts = [data.queries_csv, data.pages_csv, data.planner_csv,
+                     data.page_report_zip_base64]
+            dataset_hash = hashlib.sha256(json.dumps(texts, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            revision = entry.store.revision()
+            entry.store.save_search_data(revision, dataset_hash, data.model_dump(), control.check)
+            saved = entry.store.search_data(revision)
+            return {**result, 'collection_revision': revision, 'dataset_hash': dataset_hash,
+                    'saved_at': saved['saved_at'], 'filenames': {
+                        'queries': data.queries_filename, 'pages': data.pages_filename,
+                        'planner': data.planner_filename, 'page_report': data.page_report_filename},
+                    'decisions': entry.store.topic_decisions(revision, dataset_hash), 'saved': True}
+        result = await execute(request, operation)
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/content-ideas/saved')
+    async def saved_content_ideas(request: Request):
+        def operation(entry, control):
+            revision = entry.store.revision()
+            saved = entry.store.search_data(revision)
+            if saved is None:
+                return {'saved': False, 'collection_revision': revision}
+            data = ContentIdeasRequest.model_validate(saved['payload'])
+            result = suggest_topics(entry.store.articles(), data.queries_csv,
+                                    data.pages_csv, data.planner_csv, control.check,
+                                    data.page_report_zip_base64)
+            return {**result, 'collection_revision': revision, 'dataset_hash': saved['dataset_hash'],
+                    'saved_at': saved['saved_at'], 'filenames': {
+                        'queries': data.queries_filename, 'pages': data.pages_filename,
+                        'planner': data.planner_filename, 'page_report': data.page_report_filename},
+                    'decisions': entry.store.topic_decisions(revision, saved['dataset_hash']), 'saved': True}
+        result = await execute(request, operation)
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/content-ideas/decision')
+    async def save_content_idea_decision(data: ContentIdeaDecisionRequest, request: Request):
+        def operation(entry, control):
+            revision = entry.store.revision()
+            saved = entry.store.search_data(revision)
+            if saved is None or saved['dataset_hash'] != data.dataset_hash:
+                raise HTTPException(409, 'The saved reports changed. Reload the topic map before saving.')
+            source = ContentIdeasRequest.model_validate(saved['payload'])
+            result = suggest_topics(entry.store.articles(), source.queries_csv,
+                                    source.pages_csv, source.planner_csv, control.check,
+                                    source.page_report_zip_base64)
+            if data.query not in {item['query'] for item in result['candidates']}:
+                raise HTTPException(422, 'Choose a topic shown in the current map.')
+            entry.store.save_topic_decision(revision, data.dataset_hash, data.query,
+                                            data.decision, data.chosen, data.note, control.check)
+            return {'saved': True, 'query': data.query, 'decision': data.decision,
+                    'chosen': data.chosen, 'note': data.note,
+                    'collection_revision': revision, 'dataset_hash': data.dataset_hash}
+        result = await execute(request, operation)
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    @app.post("/api/clusters/pillar")
+    async def cluster_pillar(data: ClusterPillarRequest, request: Request):
+        def operation(entry, control):
+            revision = entry.store.revision()
+            groups = entry.engine.clusters(entry.store.articles(), data.threshold, control.check,
+                                           entry.store.cluster_exclusions(revision))
+            group = next((item for item in groups if item['id'] == data.group_id), None)
+            if group is None:
+                raise HTTPException(409, 'The group changed. Run the cluster map again.')
+            if data.pillar_id is not None and data.pillar_id not in {member['id'] for member in group['members']}:
+                raise HTTPException(422, 'Choose an article in this group as its pillar.')
+            entry.store.set_cluster_pillar(data.group_id, data.pillar_id, revision, control.check)
+            return {'group_id': data.group_id, 'pillar_id': data.pillar_id, 'collection_revision': revision}
+        return await execute(request, operation)
+
+    @app.post('/api/clusters/review')
+    async def cluster_review(data: ClusterPairRequest, request: Request):
+        def operation(entry, control):
+            revision = entry.store.revision()
+            articles = entry.store.articles()
+            ids = {article.id for article in articles}
+            if not {data.first_id, data.second_id} <= ids:
+                raise HTTPException(422, 'Choose articles in this collection.')
+            excluded = entry.store.cluster_exclusions(revision)
+            pair = tuple(sorted((data.first_id, data.second_id)))
+            if data.excluded:
+                groups = entry.engine.clusters(articles, data.threshold, control.check, excluded)
+                if not any({data.first_id, data.second_id} <= {item['id'] for item in group['members']}
+                           for group in groups):
+                    raise HTTPException(409, 'These articles are no longer in the same group. Refresh the map.')
+            elif pair not in excluded:
+                raise HTTPException(409, 'This correction is no longer active. Refresh the map.')
+            entry.store.set_cluster_exclusion(*pair, revision, data.excluded, control.check)
+            return {'saved': True, 'collection_revision': revision}
         return await execute(request, operation)
 
     @app.post("/api/website/check")

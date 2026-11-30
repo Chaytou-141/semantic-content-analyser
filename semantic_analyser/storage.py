@@ -74,6 +74,24 @@ class Store:
                     PRIMARY KEY (source_id, target_id)
                 );
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS cluster_pillars (
+                    group_id TEXT PRIMARY KEY, collection_revision TEXT NOT NULL, pillar_id TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cluster_exclusions (
+                    first_id TEXT NOT NULL, second_id TEXT NOT NULL, collection_revision TEXT NOT NULL,
+                    PRIMARY KEY (first_id, second_id)
+                );
+                CREATE TABLE IF NOT EXISTS search_data (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), collection_revision TEXT NOT NULL,
+                    dataset_hash TEXT NOT NULL, payload TEXT NOT NULL,
+                    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS topic_decisions (
+                    query TEXT PRIMARY KEY, collection_revision TEXT NOT NULL,
+                    dataset_hash TEXT NOT NULL, decision TEXT NOT NULL,
+                    chosen INTEGER NOT NULL, note TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
             """)
             if not connection.execute("SELECT 1 FROM metadata WHERE key='initialised'").fetchone():
                 connection.executemany("INSERT INTO articles VALUES (?, ?)",
@@ -111,6 +129,10 @@ class Store:
             connection.execute("DELETE FROM articles")
             connection.executemany("INSERT INTO articles VALUES (?, ?)", [(a.id, a.model_dump_json()) for a in articles])
             connection.execute("DELETE FROM reviews")
+            connection.execute("DELETE FROM cluster_pillars")
+            connection.execute("DELETE FROM cluster_exclusions")
+            connection.execute("DELETE FROM search_data")
+            connection.execute("DELETE FROM topic_decisions")
             self.bump_revision(connection)
             if before_commit:
                 before_commit()
@@ -124,6 +146,10 @@ class Store:
             validate_collection([article if a.id == article.id else a for a in collection])
             connection.execute("UPDATE articles SET payload=? WHERE id=?", (article.model_dump_json(), article.id))
             connection.execute("DELETE FROM reviews WHERE source_id=? OR target_id=?", (article.id, article.id))
+            connection.execute("DELETE FROM cluster_pillars")
+            connection.execute("DELETE FROM cluster_exclusions")
+            connection.execute("DELETE FROM search_data")
+            connection.execute("DELETE FROM topic_decisions")
             self.bump_revision(connection)
             if before_commit:
                 before_commit()
@@ -132,6 +158,89 @@ class Store:
         with self.connect() as connection:
             connection.row_factory = sqlite3.Row
             return [dict(row) for row in connection.execute("SELECT * FROM reviews ORDER BY updated_at DESC")]
+
+    def search_data(self, revision):
+        with self.connect() as connection:
+            row = connection.execute(
+                'SELECT dataset_hash,payload,saved_at FROM search_data WHERE id=1 AND collection_revision=?',
+                (revision,)).fetchone()
+            if row is None:
+                return None
+            return {'dataset_hash': row[0], 'payload': json.loads(row[1]), 'saved_at': row[2]}
+
+    def save_search_data(self, revision, dataset_hash, payload, before_commit=None):
+        with self.connect() as connection:
+            current = connection.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
+            if current != revision:
+                raise ValueError('The collection changed. Upload the reports again.')
+            prior = connection.execute('SELECT dataset_hash FROM search_data WHERE id=1').fetchone()
+            if prior is None or prior[0] != dataset_hash:
+                connection.execute('DELETE FROM topic_decisions')
+            connection.execute('''INSERT INTO search_data (id,collection_revision,dataset_hash,payload)
+                VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                collection_revision=excluded.collection_revision,dataset_hash=excluded.dataset_hash,
+                payload=excluded.payload,saved_at=CURRENT_TIMESTAMP''',
+                (revision, dataset_hash, json.dumps(payload, ensure_ascii=False)))
+            if before_commit:
+                before_commit()
+
+    def topic_decisions(self, revision, dataset_hash):
+        with self.connect() as connection:
+            return {row[0]: {'decision': row[1], 'chosen': bool(row[2]), 'note': row[3]}
+                    for row in connection.execute('''SELECT query,decision,chosen,note FROM topic_decisions
+                        WHERE collection_revision=? AND dataset_hash=?''', (revision, dataset_hash))}
+
+    def save_topic_decision(self, revision, dataset_hash, query, decision, chosen, note, before_commit=None):
+        with self.connect() as connection:
+            row = connection.execute('SELECT collection_revision,dataset_hash FROM search_data WHERE id=1').fetchone()
+            if row != (revision, dataset_hash):
+                raise ValueError('The saved reports changed. Reload the topic map before saving.')
+            connection.execute('''INSERT INTO topic_decisions
+                (query,collection_revision,dataset_hash,decision,chosen,note) VALUES (?,?,?,?,?,?)
+                ON CONFLICT(query) DO UPDATE SET collection_revision=excluded.collection_revision,
+                dataset_hash=excluded.dataset_hash,decision=excluded.decision,
+                chosen=excluded.chosen,note=excluded.note,updated_at=CURRENT_TIMESTAMP''',
+                (query, revision, dataset_hash, decision, int(chosen), note))
+            if before_commit:
+                before_commit()
+
+    def cluster_pillars(self, revision):
+        with self.connect() as connection:
+            return dict(connection.execute(
+                "SELECT group_id,pillar_id FROM cluster_pillars WHERE collection_revision=?", (revision,)))
+
+    def cluster_exclusions(self, revision):
+        with self.connect() as connection:
+            return [tuple(row) for row in connection.execute(
+                'SELECT first_id,second_id FROM cluster_exclusions WHERE collection_revision=? ORDER BY first_id,second_id',
+                (revision,))]
+
+    def set_cluster_exclusion(self, first_id, second_id, revision, excluded, before_commit=None):
+        first_id, second_id = sorted((first_id, second_id))
+        with self.connect() as connection:
+            if connection.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0] != revision:
+                raise ValueError('The collection changed. Run the cluster map again.')
+            if excluded:
+                connection.execute('INSERT OR IGNORE INTO cluster_exclusions VALUES (?,?,?)',
+                                   (first_id, second_id, revision))
+            else:
+                connection.execute('DELETE FROM cluster_exclusions WHERE first_id=? AND second_id=?',
+                                   (first_id, second_id))
+            if before_commit:
+                before_commit()
+
+    def set_cluster_pillar(self, group_id, pillar_id, revision, before_commit=None):
+        with self.connect() as connection:
+            if connection.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0] != revision:
+                raise ValueError("The collection changed. Run the cluster map again.")
+            if pillar_id is None:
+                connection.execute("DELETE FROM cluster_pillars WHERE group_id=?", (group_id,))
+            else:
+                connection.execute("""INSERT INTO cluster_pillars VALUES (?,?,?)
+                    ON CONFLICT(group_id) DO UPDATE SET collection_revision=excluded.collection_revision,
+                    pillar_id=excluded.pillar_id""", (group_id, revision, pillar_id))
+            if before_commit:
+                before_commit()
 
     def review(self, review, before_commit=None):
         with self.connect() as connection:

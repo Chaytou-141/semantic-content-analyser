@@ -59,6 +59,54 @@ class OverlapRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
 
 
+class ClusterRequest(BaseModel):
+    threshold: float = Field(default=0.60, ge=0.40, le=1)
+
+
+class ClusterPillarRequest(ClusterRequest):
+    group_id: str = Field(pattern=r'^[a-f0-9]{16}$')
+    pillar_id: str | None = Field(default=None, max_length=64)
+
+
+class ClusterPairRequest(ClusterRequest):
+    first_id: str = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
+    second_id: str = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
+    excluded: bool
+
+    @model_validator(mode='after')
+    def distinct(self):
+        if self.first_id == self.second_id:
+            raise ValueError('Choose two different articles.')
+        return self
+
+
+class ContentIdeasRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    queries_csv: str = Field(min_length=1, max_length=300000)
+    pages_csv: str = Field(min_length=1, max_length=300000)
+    planner_csv: str = Field(min_length=1, max_length=1200000)
+    queries_filename: str = Field(default='Queries.csv', max_length=120)
+    pages_filename: str = Field(default='Pages.csv', max_length=120)
+    planner_filename: str = Field(default='Keyword Planner.csv', max_length=120)
+    page_report_zip_base64: str = Field(default='', max_length=500000)
+    page_report_filename: str = Field(default='', max_length=120)
+
+
+class ContentIdeaDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    dataset_hash: str = Field(pattern=r'^[a-f0-9]{64}$')
+    query: str = Field(min_length=2, max_length=200)
+    decision: Literal['undecided', 'new', 'refresh', 'hold'] = 'undecided'
+    chosen: bool = False
+    note: str = Field(default='', max_length=500)
+
+    @model_validator(mode='after')
+    def valid_choice(self):
+        if self.chosen and self.decision not in {'new', 'refresh'}:
+            raise ValueError('Choose new or refresh before selecting a topic for a brief.')
+        return self
+
+
 class ImportRequest(BaseModel):
     csv_text: str = Field(min_length=1, max_length=1500000)
 

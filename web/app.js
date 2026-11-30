@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (selector) => document.querySelector(selector);
-const state = { articles: [], meta: null, view: "home", busy: false, lastLinks: null, sourceId: null, hasSearched: false, pendingEvaluation: false };
+const state = { articles: [], meta: null, view: "home", busy: false, lastLinks: null, lastClusters: null, lastIdeas: null, ideasLoaded: false, selectedIdeaQuery: null, sourceId: null, hasSearched: false, pendingEvaluation: false };
 const LIMITS = Object.freeze({ characters: 250000, articles: 100, body: 20000, passages: 800, selected: 40 });
 const number = (value) => new Intl.NumberFormat("en-AU").format(value);
 
@@ -256,18 +256,21 @@ async function start() {
 }
 
 function navigate(view) {
-  if (!["home", "search", "links", "overlap", "collection", "evaluation"].includes(view)) view = "home";
+  if (!["home", "search", "links", "overlap", "clusters", "collection", "evaluation"].includes(view)) view = "home";
   state.view = view;
   document.querySelectorAll(".view").forEach((section) => { section.hidden = section.id !== `view-${view}`; });
-  $("#analysis-nav").hidden = !["search", "links", "overlap"].includes(view);
+  $("#analysis-nav").hidden = !["search", "links", "overlap", "clusters"].includes(view);
   document.querySelectorAll(".utility-menu").forEach((menu) => { menu.open = false; });
   document.querySelectorAll(".nav-item").forEach((button) => {
     const active = button.dataset.view === view;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   });
+  if (["search", "links", "overlap", "clusters"].includes(view)) {
+    $("#analysis-nav .nav-item.active")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }
   document.querySelectorAll(".masthead-actions a[data-view]").forEach((link) => {
-    const active = link.dataset.view === view || (link.dataset.view === "search" && ["links", "overlap"].includes(view));
+    const active = link.dataset.view === view || (link.dataset.view === "search" && ["links", "overlap", "clusters"].includes(view));
     if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   });
   if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
@@ -275,6 +278,11 @@ function navigate(view) {
   if (view === "evaluation") {
     if (state.busy) state.pendingEvaluation = true;
     else task("Loading saved evaluation results…", renderEvaluation);
+  }
+  if (view === "clusters" && !state.ideasLoaded) {
+    state.ideasLoaded = true;
+    api("/api/content-ideas/saved", {}).then((saved) => { if (saved.saved) renderIdeas(saved); })
+      .catch((error) => { state.ideasLoaded = false; $("#app-error").textContent = error.message; $("#app-error").hidden = false; });
   }
 }
 
@@ -475,6 +483,268 @@ function renderOverlaps(payload) {
   container.replaceChildren(el("div", { class: "result-heading" }, el("h2", { text: `${payload.pairs.length} pairs to inspect` })), list);
 }
 
+function renderClusterPlot(payload, openArticle, kind = "article") {
+  const isTopic = kind === "topic";
+  const itemName = isTopic ? "topic" : "article";
+  const namespace = "http://www.w3.org/2000/svg";
+  const svgNode = (tag, attributes = {}, content = null) => {
+    const node = document.createElementNS(namespace, tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+    if (content !== null) node.textContent = content;
+    return node;
+  };
+  const columns = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(payload.groups.length))));
+  const rows = Math.ceil(payload.groups.length / columns);
+  const fullWidth = columns * 290 + 40;
+  const fullHeight = Math.max(280, rows * 230 + 40);
+  const svg = svgNode("svg", { class: "cluster-plot-svg", viewBox: `0 0 ${fullWidth} ${fullHeight}`,
+    role: "group", "aria-label": `${payload.article_count} ${itemName}s arranged in ${payload.groups.length} visual groups. Select a point to inspect its ${itemName}.` });
+  const preview = el("aside", { class: "cluster-plot-preview", "aria-label": `${itemName} example`, "aria-live": "polite" });
+  const caption = el("p", { class: "cluster-plot-caption",
+    text: `${isTopic ? "The distance between dots does not show search demand or intent." : "The distance between dots is not a similarity score."} Hover, focus or tap a dot for an example. Use the buttons to zoom.` });
+  const compact = window.matchMedia("(max-width: 700px)").matches;
+  const initialViewport = { x: 0, y: 0, width: compact ? Math.min(fullWidth, 520) : fullWidth,
+    height: compact ? Math.min(fullHeight, 260) : fullHeight };
+  const viewport = { ...initialViewport };
+  const applyView = () => svg.setAttribute("viewBox", `${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`);
+  applyView();
+  let selected = null;
+  let dragging = null;
+  let firstExample = null;
+  const quote = (value) => {
+    const text = displayText(value || "").trim();
+    return text.length > 125 ? `${text.slice(0, 125).trimEnd()}…` : text;
+  };
+  function showExample(group, article, groupIndex) {
+    const multi = group.members.length > 1;
+    const heading = isTopic ? "Search topic from your reports" : "Article from your collection";
+    const summary = multi
+      ? `Group ${groupIndex + 1}: ${group.members.length} ${itemName}s shown together.`
+      : isTopic ? "This search topic has no word-linked neighbour in the displayed set."
+        : "This article has no close match at the chosen grouping setting.";
+    const content = [el("p", { class: "plot-preview-type", text: heading }),
+      el("h3", { text: article.title }), el("p", { class: "plot-preview-summary", text: summary })];
+    if (isTopic) {
+      content.push(el("p", { text: `In the uploaded Search Console report, your site appeared in Google results ${number(article.impressions)} times for this phrase and received ${number(article.clicks)} clicks.` }));
+      content.push(el("p", { text: `Keyword Planner match: “${article.planner_term}” (${article.planner_match}). Its average monthly searches are ${article.planner_avg_monthly_searches || "unavailable"}. These figures describe different reports.` }));
+      if (article.confirmed_query_page) content.push(el("p", { class: "plot-preview-confirmed", text: `A page-filtered report confirms this query appeared for ${article.confirmed_query_page.url}.` }));
+      else if (article.matching_page_urls?.length) content.push(el("p", { class: "plot-preview-caution", text: `A page URL shares words with this topic: ${article.matching_page_urls[0].url}. This is a lead to check, not proof that the page ranks for this query.` }));
+      content.push(el("p", { class: "plot-preview-caution", text: multi
+        ? "These search phrases share words. Check what the searcher wants before treating them as one topic."
+        : "Check the reader's question and existing pages before choosing what to write." }));
+    } else if (multi) {
+      const representative = group.members.find((member) => member.id === group.representative_id);
+      const edge = group.edges.find((item) => item.target_id === article.id) || group.edges[0];
+      const target = group.members.find((member) => member.id === edge.target_id);
+      content.push(el("p", { text: `These two articles have a whole-article similarity score of ${edge.score.toFixed(3)}. Higher means the model considers them more related. It is not an accuracy percentage or proof they answer the same question.` }));
+      content.push(el("div", { class: "plot-preview-quotes" },
+        el("div", {}, el("strong", { text: `From ${representative.title}` }), el("p", { text: `“${quote(edge.source_passage)}”` })),
+        el("div", {}, el("strong", { text: `From ${target.title}` }), el("p", { text: `“${quote(edge.target_passage)}”` }))));
+      content.push(el("p", { class: "plot-preview-caution", text: "These are short original excerpts to inspect, not an explanation of the model's score." }));
+      if (article.id === representative.id) content.push(el("p", { class: "plot-preview-caution", text: "This article represents the group in the plot. You still choose any pillar yourself." }));
+    }
+    content.push(el("button", { class: "button primary plot-preview-action", type: "button",
+      text: isTopic ? "Review this topic" : multi ? "Open article comparison" : "Find this article below",
+      onclick: () => openArticle(group, article) }));
+    preview.replaceChildren(...content);
+  }
+  svg.append(svgNode("rect", { class: "cluster-plot-background", x: 0, y: 0, width: fullWidth, height: fullHeight }));
+  for (const [groupIndex, group] of payload.groups.entries()) {
+    const x = 165 + (groupIndex % columns) * 290;
+    const y = 135 + Math.floor(groupIndex / columns) * 230;
+    const multi = group.members.length > 1;
+    const color = groupIndex % 4;
+    const area = svgNode("g", { class: `cluster-plot-group plot-color-${color}` });
+    if (multi) {
+      area.append(svgNode("ellipse", { class: "cluster-plot-hull", cx: x, cy: y, rx: 124, ry: 92 }));
+      area.append(svgNode("text", { class: "cluster-plot-group-name", x, y: y - 106,
+        "text-anchor": "middle" }, `Group ${groupIndex + 1} · ${group.members.length} ${itemName}s`));
+    } else area.append(svgNode("text", { class: "cluster-plot-group-name", x, y: y - 27,
+      "text-anchor": "middle" }, isTopic ? "Single topic" : "No close match"));
+    const representative = group.members.find((member) => member.id === group.representative_id);
+    const others = group.members.filter((member) => member.id !== group.representative_id);
+    const positions = [{ article: representative, x, y, representative: true }];
+    for (const [memberIndex, article] of others.entries()) {
+      const ring = memberIndex < 10 ? 0 : 1;
+      const inRing = ring ? others.length - 10 : Math.min(others.length, 10);
+      const ringIndex = ring ? memberIndex - 10 : memberIndex;
+      const angle = -Math.PI / 2 + ringIndex * 2 * Math.PI / inRing;
+      const radius = ring ? 77 : 51;
+      positions.push({ article, x: x + Math.cos(angle) * radius * 1.45,
+        y: y + Math.sin(angle) * radius, representative: false });
+    }
+    for (const point of positions.slice(1)) area.append(svgNode("line", { class: "cluster-plot-edge",
+      x1: x, y1: y, x2: point.x, y2: point.y }));
+    for (const point of positions) {
+      const label = `${point.article.title}. ${multi ? `Group ${groupIndex + 1}` : isTopic ? "Single topic" : "No close match at this setting"}${point.representative && multi && !isTopic ? ". Representative article, not an automatic pillar" : ""}.`;
+      const node = svgNode("g", { class: `cluster-plot-point${point.representative ? " is-representative" : ""}`,
+        role: "button", tabindex: "0", "aria-label": label, "data-article-id": point.article.id });
+      node.append(svgNode("circle", { class: "cluster-plot-hit", cx: point.x, cy: point.y, r: 20 }),
+        svgNode("circle", { class: "cluster-plot-dot", cx: point.x, cy: point.y,
+          r: point.representative && multi ? 11 : 8 }), svgNode("title", {}, label));
+      const activate = () => {
+        if (selected) selected.classList.remove("is-selected");
+        node.classList.add("is-selected");
+        selected = node;
+        showExample(group, point.article, groupIndex);
+        if (compact) preview.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+      node.addEventListener("click", activate);
+      node.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); }
+      });
+      node.addEventListener("focus", () => showExample(group, point.article, groupIndex));
+      node.addEventListener("mouseenter", () => showExample(group, point.article, groupIndex));
+      if (!firstExample) firstExample = () => showExample(group, point.article, groupIndex);
+      area.append(node);
+    }
+    svg.append(area);
+  }
+  svg.addEventListener("pointerdown", (event) => {
+    if (!event.target.classList.contains("cluster-plot-background")) return;
+    dragging = { clientX: event.clientX, clientY: event.clientY, x: viewport.x, y: viewport.y };
+    svg.setPointerCapture(event.pointerId);
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const bounds = svg.getBoundingClientRect();
+    viewport.x = Math.max(0, Math.min(fullWidth - viewport.width,
+      dragging.x - (event.clientX - dragging.clientX) * viewport.width / bounds.width));
+    viewport.y = Math.max(0, Math.min(fullHeight - viewport.height,
+      dragging.y - (event.clientY - dragging.clientY) * viewport.height / bounds.height));
+    applyView();
+  });
+  svg.addEventListener("pointerup", () => { dragging = null; });
+  svg.addEventListener("pointercancel", () => { dragging = null; });
+  const zoom = (factor) => {
+    const nextWidth = Math.max(fullWidth / 4, Math.min(fullWidth, viewport.width * factor));
+    const nextHeight = Math.max(fullHeight / 4, Math.min(fullHeight, viewport.height * factor));
+    viewport.x = Math.max(0, Math.min(fullWidth - nextWidth, viewport.x + (viewport.width - nextWidth) / 2));
+    viewport.y = Math.max(0, Math.min(fullHeight - nextHeight, viewport.y + (viewport.height - nextHeight) / 2));
+    viewport.width = nextWidth;
+    viewport.height = nextHeight;
+    applyView();
+  };
+  if (firstExample) firstExample();
+  return el("section", { class: `cluster-plot${isTopic ? " topic-plot" : ""}${columns === 1 ? " plot-one-column" : ""}`, "aria-label": `Interactive ${itemName} cluster plot` },
+    el("div", { class: "cluster-plot-heading" }, el("div", {}, el("h2", { text: isTopic ? "Search topic map" : "Article relationship map" }),
+      el("p", { text: isTopic
+        ? "See which phrases from your uploaded reports use similar words. Select a dot to inspect actual search figures before deciding what to write."
+        : "See which articles in your collection discuss related subjects. Select a dot to compare short excerpts before deciding whether the pages belong together." })),
+      el("div", { class: "cluster-plot-controls" },
+        el("button", { type: "button", text: "−", "aria-label": `Zoom out of ${itemName} plot`, onclick: () => zoom(1.25) }),
+        el("button", { type: "button", text: "+", "aria-label": `Zoom in to ${itemName} plot`, onclick: () => zoom(.8) }),
+        el("button", { type: "button", text: "Reset view", onclick: () => {
+          Object.assign(viewport, initialViewport); applyView();
+        } }))),
+    el("ul", { class: "cluster-plot-key", "aria-label": "How to read this map" },
+      el("li", {}, el("strong", { text: "Dot" }), ` = one ${isTopic ? "search phrase" : "article"}`),
+      el("li", {}, el("strong", { text: "Outline" }), ` = ${isTopic ? "phrases sharing words" : "articles meeting your match setting"}`),
+      el("li", {}, el("strong", { text: "Line" }), " = connection to the group's example")),
+    el("div", { class: "cluster-plot-body" }, el("div", { class: "cluster-plot-frame" }, svg), preview), caption);
+}
+
+function renderClusters(payload) {
+  state.lastClusters = payload;
+  const container = $("#clusters-results");
+  container.className = "cluster-results";
+  const grouped = payload.groups.filter((group) => group.members.length > 1);
+  const single = payload.groups.filter((group) => group.members.length === 1);
+  const heading = el("div", { class: "cluster-summary" },
+    el("strong", { text: `${grouped.length} related ${grouped.length === 1 ? "group" : "groups"} · ${single.length} ${single.length === 1 ? "article" : "articles"} on their own` }),
+    el("span", { text: `${payload.article_count} articles mapped from this collection` }));
+  const cards = el("div", { class: "cluster-list" });
+  const cardByGroup = new Map();
+  const edgeByGroup = new Map();
+  for (const [index, group] of grouped.entries()) {
+    const representative = group.members.find((item) => item.id === group.representative_id);
+    const pillar = group.members.find((item) => item.id === group.pillar_id);
+    const detail = el("div", { class: "cluster-evidence" });
+    const candidates = el("div", { class: "cluster-spokes" });
+    function selectEdge(edge, button) {
+      candidates.querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", item === button ? "true" : "false"));
+      const target = group.members.find((item) => item.id === edge.target_id);
+      detail.replaceChildren(el("h4", { text: `Why ${representative.title} and ${target.title} appear together` }),
+        el("p", { class: "context-note", text: `Whole-article similarity ${edge.score.toFixed(3)}. These exact passages illustrate a connection; they do not establish identical intent.` }),
+        el("div", { class: "cluster-evidence-grid" },
+          el("div", {}, el("strong", { text: representative.title }), evidence(edge.source_passage, "source passage", edge.source_start, edge.source_end), safeTarget(representative.url)),
+          el("div", {}, el("strong", { text: target.title }), evidence(edge.target_passage, "destination passage", edge.target_start, edge.target_end), safeTarget(target.url))),
+        el("button", { class: "text-button cluster-correction", type: "button", text: "Do not group these articles", onclick: () => {
+          task("Updating the article map…", async () => {
+            await api("/api/clusters/review", { first_id: representative.id, second_id: target.id, excluded: true, threshold: payload.threshold });
+            renderClusters(await api("/api/clusters", { threshold: payload.threshold }));
+            toast("Grouping correction saved for this collection.");
+          });
+        } }));
+    }
+    for (const edge of group.edges) {
+      const article = group.members.find((item) => item.id === edge.target_id);
+      const button = el("button", { class: "cluster-node cluster-spoke", type: "button", "aria-pressed": "false", onclick: () => selectEdge(edge, button) },
+        el("span", { text: article.title }), el("small", { text: `Similarity ${edge.score.toFixed(3)}` }));
+      candidates.append(button);
+    }
+    const select = el("select", { "aria-label": `Choose a main article for group ${index + 1}` },
+      el("option", { value: "", text: "No main article chosen" }),
+      ...group.members.map((item) => el("option", { value: item.id, text: item.title })));
+    select.value = group.pillar_id || "";
+    const form = el("form", { class: "cluster-pillar-form", onsubmit: (event) => {
+      event.preventDefault();
+      task("Saving your pillar choice…", async () => {
+        const result = await api("/api/clusters/pillar", { group_id: group.id, pillar_id: select.value || null, threshold: payload.threshold });
+        group.pillar_id = result.pillar_id;
+        renderClusters(payload);
+        toast(result.pillar_id ? "Main article choice saved for this group." : "Main article choice cleared.");
+      });
+    } }, el("label", {}, "Main article for this group (optional)", select),
+    el("p", { class: "context-note", text: "Choose a broad guide that could lead readers to more specific articles. This choice is yours." }),
+    el("button", { class: "button small", type: "submit", text: "Save main article" }));
+    const map = el("div", { class: "cluster-map" },
+      el("div", { class: "cluster-node cluster-hub" }, el("span", { class: "cluster-node-label", text: "Article used to show this group · not automatically its main article" }),
+        el("strong", { text: representative.title }), pillar ? el("small", { text: `Main article you chose: ${pillar.title}` }) : null), candidates);
+    const card = el("section", { class: "cluster-card", "aria-label": `Article group ${index + 1}` },
+      el("div", { class: "cluster-card-heading" }, el("h3", { text: `Group ${index + 1}` }), el("span", { text: `${group.members.length} articles` })),
+      map, form, detail);
+    cards.append(card);
+    cardByGroup.set(group.id, card);
+    edgeByGroup.set(group.id, (articleId) => {
+      const edgeIndex = group.edges.findIndex((edge) => edge.target_id === articleId);
+      if (edgeIndex >= 0) selectEdge(group.edges[edgeIndex], candidates.children[edgeIndex]);
+    });
+    if (group.edges.length) selectEdge(group.edges[0], candidates.firstElementChild);
+  }
+  if (single.length) cards.append(el("details", { class: "cluster-singletons" },
+    el("summary", { text: `${single.length} ${single.length === 1 ? "article" : "articles"} without a close match at this setting` }),
+    el("ul", {}, ...single.map((group) => el("li", { text: group.members[0].title })))));
+  const corrections = (payload.excluded_pairs || []).map((pair) => {
+    const first = state.articles.find((item) => item.id === pair.first_id);
+    const second = state.articles.find((item) => item.id === pair.second_id);
+    return el("li", {}, el("span", { text: `${first?.title || pair.first_id} and ${second?.title || pair.second_id}` }),
+      el("button", { class: "text-button", type: "button", text: "Undo correction", onclick: () => {
+        task("Restoring the article connection…", async () => {
+          await api("/api/clusters/review", { ...pair, excluded: false, threshold: payload.threshold });
+          renderClusters(await api("/api/clusters", { threshold: payload.threshold }));
+          toast("Grouping correction removed.");
+        });
+      } }));
+  });
+  const plot = renderClusterPlot(payload, (group, article) => {
+    for (const card of cardByGroup.values()) card.classList.remove("plot-target-card");
+    const card = cardByGroup.get(group.id);
+    if (card) {
+      card.classList.add("plot-target-card");
+      edgeByGroup.get(group.id)(article.id);
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      const singletons = cards.querySelector(".cluster-singletons");
+      if (singletons) { singletons.open = true; singletons.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    }
+  });
+  const sections = [heading, plot, cards];
+  if (corrections.length) sections.push(el("section", { class: "cluster-corrections" },
+    el("h3", { text: "Your grouping corrections" }), el("ul", {}, ...corrections)));
+  container.replaceChildren(...sections);
+}
+
 function renderCollection() {
   const query = $("#article-filter").value.toLowerCase();
   const filtered = state.articles.filter((article) => `${article.id} ${article.title} ${article.topic}`.toLowerCase().includes(query));
@@ -517,11 +787,142 @@ function openArticle(id) {
 function invalidateResults() {
   document.querySelectorAll("[data-export-pdf]").forEach((button) => { button.disabled = true; button.title = "Run this analysis first"; });
   state.lastLinks = null;
+  state.lastClusters = null;
+  state.lastIdeas = null;
+  state.ideasLoaded = false;
+  state.selectedIdeaQuery = null;
   state.linkView = null;
   state.hasSearched = false;
   renderDiscovery();
   empty($("#links-results"), "Collection updated.", "Run link discovery again to use the current text and rules.");
   empty($("#overlap-results"), "Collection updated.", "Run overlap review again to use the current article text.");
+  empty($("#clusters-results"), "Collection updated.", "Map articles again to use the current collection.");
+  empty($("#ideas-results"), "Collection updated.", "Review search data again against the current articles.");
+}
+
+async function readIdeasFile(input) {
+  const file = input.files[0];
+  if (!file) throw new Error("Choose all three export files.");
+  if (file.size > 1200000) throw new Error("Each export must be smaller than 1.2 MB.");
+  const bytes = await file.arrayBuffer();
+  const prefix = new Uint8Array(bytes, 0, 2);
+  const encoding = prefix[0] === 0xff && prefix[1] === 0xfe ? "utf-16le" : "utf-8";
+  return new TextDecoder(encoding, { fatal: true }).decode(bytes).replace(/^\uFEFF/u, "");
+}
+
+async function readIdeasZip(input) {
+  const file = input.files[0];
+  if (!file) return "";
+  if (file.size > 350000) throw new Error("Choose a page-filtered Search Console ZIP smaller than 350 KB.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
+  }
+  return btoa(binary);
+}
+
+function renderIdeas(result, preferredQuery = state.selectedIdeaQuery) {
+  state.lastIdeas = result;
+  state.ideasLoaded = true;
+  const root = $("#ideas-results");
+  root.className = "ideas-results";
+  const names = result.filenames || {};
+  root.replaceChildren(el("p", { class: "ideas-saved", text: `Saved in this temporary workspace: ${names.queries || "Queries.csv"}, ${names.pages || "Pages.csv"}, ${names.planner || "Keyword Planner.csv"}${names.page_report ? `, ${names.page_report}` : ""}.` }),
+    el("p", { class: "context-note", text: `${number(result.matched_query_count)} research-style queries have an exact or related Planner term; showing ${result.candidates.length}. ${number(result.matched_article_pages)} collection articles also appear in the Pages export.` }),
+    el("p", { class: "context-note", text: result.notice }));
+  if (!result.candidates.length) {
+    root.append(el("p", { text: "No matching research-style queries were found. Check that the reports cover the same website and location." }));
+    return;
+  }
+  const graph = el("div", { class: "topic-graph", role: "group", "aria-label": "Word-linked topic groups" });
+  const detail = el("div", { class: "topic-detail", "aria-live": "polite" });
+  const buttons = new Map();
+  const groups = result.topic_groups || result.candidates.map((item) => ({ label: item.query, queries: [item.query] }));
+  const byQuery = new Map(result.candidates.map((item) => [item.query, item]));
+
+  function showTopic(query) {
+    const item = byQuery.get(query);
+    if (!item) return;
+    state.selectedIdeaQuery = query;
+    for (const [name, button] of buttons) {
+      const active = name === query;
+      button.setAttribute("aria-pressed", String(active));
+      button.classList.toggle("active", active);
+    }
+    const recorded = (result.decisions || {})[query] || { decision: "undecided", chosen: false, note: "" };
+    const pages = item.matching_page_urls || [];
+    const pageList = pages.length
+      ? el("ul", {}, ...pages.map((page) => el("li", {},
+          el("a", { href: page.url, target: "_blank", rel: "noopener noreferrer", text: page.url }),
+          el("span", { text: ` · ${number(page.clicks)} clicks, ${number(page.impressions)} impressions (all queries)` }))))
+      : el("p", { class: "context-note", text: "No URL-word match in the exported pages; this does not prove the site lacks an answer." });
+    const articleList = item.related_articles.length
+      ? el("ul", {}, ...item.related_articles.map((article) => el("li", {},
+          article.url ? el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer", text: article.title }) : el("span", { text: article.title }),
+          article.page_metrics ? el("span", { text: ` · page: ${number(article.page_metrics.clicks)} clicks, ${number(article.page_metrics.impressions)} impressions (all queries)` }) : null)))
+      : el("p", { class: "context-note", text: "No title-word match in this collection; this does not prove a content gap." });
+    const choice = el("select", {}, el("option", { value: "undecided", text: "Not decided" }),
+      el("option", { value: "new", text: "Investigate a new page" }),
+      el("option", { value: "refresh", text: "Review an existing page" }),
+      el("option", { value: "hold", text: "Hold for now" }));
+    choice.value = recorded.decision;
+    const chosen = el("input", { type: "checkbox", checked: recorded.chosen });
+    choice.addEventListener("change", () => { if (!["new", "refresh"].includes(choice.value)) chosen.checked = false; });
+    const note = el("textarea", { rows: "3", maxlength: "500", placeholder: "Why did you choose this? Optional." });
+    note.value = recorded.note;
+    const form = el("form", { class: "topic-decision-form", onsubmit: (event) => {
+      event.preventDefault();
+      task("Saving your topic choice…", async () => {
+        const saved = await api("/api/content-ideas/decision", {
+          dataset_hash: result.dataset_hash, query, decision: choice.value, chosen: chosen.checked, note: note.value });
+        result.decisions ||= {};
+        result.decisions[query] = { decision: saved.decision, chosen: saved.chosen, note: saved.note };
+        renderIdeas(result, query);
+        toast("Topic choice saved in this temporary workspace.");
+      });
+    } }, el("label", {}, "Editorial action", choice),
+    el("label", { class: "checkbox-label" }, chosen, "Select for a future brief"),
+    el("label", { class: "topic-note-field" }, "Your note", note), el("button", { class: "button primary", type: "submit", text: "Save topic choice" }));
+    detail.replaceChildren(el("article", { class: "idea-card" },
+      el("div", { class: "idea-card-heading" }, el("h3", { text: item.query }),
+        recorded.chosen ? el("span", { class: "topic-chosen", text: "Selected for brief" }) : null),
+      el("p", { text: `Search Console: ${number(item.impressions)} impressions, ${number(item.clicks)} clicks · Planner term: “${item.planner_term}” (${item.planner_match}), average monthly searches: ${item.planner_avg_monthly_searches || "unavailable"}` }),
+      item.confirmed_query_page ? el("p", { class: "confirmed-page", text: `Page-filtered Search Console evidence: this page appeared for the query with ${number(item.confirmed_query_page.impressions)} impressions and ${number(item.confirmed_query_page.clicks)} clicks. Average position: ${item.confirmed_query_page.average_position}.` },
+        el("a", { href: item.confirmed_query_page.url, target: "_blank", rel: "noopener noreferrer", text: item.confirmed_query_page.url })) : null,
+      el("h4", { text: "Site pages sharing URL words · check existing coverage" }), pageList,
+      el("h4", { text: "Articles in this collection sharing title words" }), articleList,
+      form));
+  }
+
+  for (const group of groups) {
+    const namesInGroup = group.queries.filter((query) => byQuery.has(query));
+    if (!namesInGroup.length) continue;
+    const hubQuery = namesInGroup[0];
+    const node = (query, kind) => {
+      const recorded = (result.decisions || {})[query];
+      const button = el("button", { class: `topic-node ${kind}`, type: "button", "aria-pressed": "false",
+        onclick: () => showTopic(query) }, el("span", { text: query }),
+        recorded?.chosen ? el("small", { text: "Selected" }) : recorded?.decision && recorded.decision !== "undecided"
+          ? el("small", { text: recorded.decision === "refresh" ? "Review page" : recorded.decision === "new" ? "New page" : "On hold" }) : null);
+      buttons.set(query, button);
+      return button;
+    };
+    graph.append(el("section", { class: "topic-group", "aria-label": `Word-linked group: ${group.label}` },
+      node(hubQuery, "topic-hub"),
+      namesInGroup.length > 1 ? el("div", { class: "topic-spokes" }, ...namesInGroup.slice(1).map((query) => node(query, "topic-spoke"))) : null));
+  }
+  const plotGroups = groups.map((group) => ({ id: group.id,
+    members: group.queries.filter((query) => byQuery.has(query)).map((query) => ({ id: query, title: query, ...byQuery.get(query) })),
+    representative_id: group.queries[0] })).filter((group) => group.members.length);
+  const plot = renderClusterPlot({ article_count: result.candidates.length, groups: plotGroups }, (_group, item) => {
+    showTopic(item.id);
+    detail.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, "topic");
+  const list = el("details", { class: "topic-list" },
+    el("summary", { text: "Browse all topics as a list" }), graph);
+  root.append(plot, list, detail);
+  showTopic(byQuery.has(preferredQuery) ? preferredQuery : result.candidates[0].query);
 }
 
 async function renderEvaluation() {
@@ -576,6 +977,26 @@ $("#overlap-form").addEventListener("submit", (event) => {
   event.preventDefault();
   task("Comparing passages across your collection…", async () => {
     renderOverlaps(await api("/api/overlaps", { method: $("#overlap-method").value, threshold: Number($("#overlap-threshold").value), limit: Number($("#overlap-limit").value) }));
+  });
+});
+$("#clusters-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  task("Mapping related articles… The first run may take longer while the model loads.", async () => {
+    renderClusters(await api("/api/clusters", { threshold: Number($("#clusters-threshold").value) }));
+  });
+});
+$("#ideas-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  task("Validating and saving your search reports…", async () => {
+    const [queries_csv, pages_csv, planner_csv, page_report_zip_base64] = await Promise.all([
+      readIdeasFile($("#ideas-queries")), readIdeasFile($("#ideas-pages")),
+      readIdeasFile($("#ideas-planner")), readIdeasZip($("#ideas-page-report"))]);
+    renderIdeas(await api("/api/content-ideas/save", { queries_csv, pages_csv, planner_csv,
+      page_report_zip_base64,
+      queries_filename: $("#ideas-queries").files[0].name,
+      pages_filename: $("#ideas-pages").files[0].name,
+      planner_filename: $("#ideas-planner").files[0].name,
+      page_report_filename: $("#ideas-page-report").files[0]?.name || "" }));
   });
 });
 $("#article-filter").addEventListener("input", renderCollection);

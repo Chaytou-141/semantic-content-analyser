@@ -189,3 +189,10 @@ class AnalysisEngine:
                                 "score": round(score, 5), "recommendation": "Review intent and unique information",
                                 "review_required": True})
             return results
+
+    def clusters(self, articles, threshold, check=lambda: None, excluded_pairs=()):
+        """Article-level map; does not alter search, link or overlap ranking."""
+        from .clusters import cluster_map
+        with self.lock:
+            self.prepare(articles)
+            return cluster_map(articles, self.chunks, self.semantic_vectors(), threshold, check, excluded_pairs)

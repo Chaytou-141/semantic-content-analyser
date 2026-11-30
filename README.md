@@ -20,6 +20,12 @@ not a production SEO platform or a claim of independently validated recommendati
   exclude self/existing links and ineligible destinations, and save editorial decisions.
 - **Content-overlap comparison:** compare passage pairs and inspect their original
   context. Rule-based Common terms highlighting is a reading aid, not model attribution.
+- **Exploratory topic map:** group articles by whole-article MiniLM similarity, inspect
+  exact supporting passages, correct unwanted groupings and choose a pillar manually.
+  This does not estimate search demand or predict rankings.
+- **Local content-ideas pilot:** upload Search Console and Keyword Planner exports,
+  inspect word-linked topic candidates and save editorial choices in a temporary
+  visitor workspace. This work is local and has not been deployed to the live demo.
 - **Evidence-based PDF exports:** download a separate report for a completed search,
   link or overlap analysis, including settings, scores, excerpts, URLs and available
   editorial decisions. Exports reuse results without rerunning inference.
