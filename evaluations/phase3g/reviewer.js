@@ -19,7 +19,7 @@
   function message(text) { $("message").textContent=text; $("message").hidden=!text; }
   function save() {
     try { localStorage.setItem(key,JSON.stringify(state)); }
-    catch { message("Draft storage unavailable. Export CSV to keep your decisions."); }
+    catch { message("This browser could not save your draft. Download your answers to keep them."); }
   }
   function refresh(filter=true) {
     const counts={useful:0,not_useful:0,unsure:0,unreviewed:0}; let visible=0;
@@ -30,13 +30,13 @@
       if (filter) cards.get(item.item_id).hidden=!show;
       if (!cards.get(item.item_id).hidden) visible++;
     }
-    $("progress").textContent=`${counts.useful+counts.not_useful} of ${data.items.length} decided · ${counts.unsure} unsure · ${counts.unreviewed} unreviewed`;
+    $("progress").textContent=`${counts.useful+counts.not_useful} of ${data.items.length} answered · ${counts.unsure} unsure · ${counts.unreviewed} not answered`;
     $("empty").hidden=visible>0;
   }
   function article(id) {
     const a=data.articles[id], box=node("div");
     box.append(node("h3",a.title),node("p",a.url,{class:"url"}));
-    const details=node("details");details.append(node("summary","Read the full saved article"),node("pre",a.body,{class:"fulltext"}));
+    const details=node("details");details.append(node("summary","Read the full article"),node("pre",a.body,{class:"fulltext"}));
     box.append(details);return box;
   }
   function render() {
@@ -44,28 +44,30 @@
     $("items").replaceChildren();cards.clear();
     for (const [index,item] of data.items.entries()) {
       const card=node("article",null,{class:"card","data-item-id":item.item_id});
-      card.append(node("p",`${index+1} / ${data.items.length} · ${item.case_id} · ${item.kind==="related" ? "Related article" : "Additional internal link"}`,{class:"case"}),
-        node("h2",data.articles[item.target_id].title),node("p",item.question),node("p",item.criterion,{class:"criterion"}));
+      card.append(node("p",`Example ${index+1} of ${data.items.length}`,{class:"case"}),
+        node("h2",item.kind==="related" ? "Does the suggested article help answer this question?" : "Would a link to the suggested article help the reader?",{class:"review-question"}));
+      if(item.question) card.append(node("p",item.question,{class:"case-context"}));
+      card.append(node("p",`What to look for: ${item.criterion}`,{class:"criterion"}));
       const columns=node("div",null,{class:"articles"}),source=node("div"),target=node("div");
-      source.append(node("h3","Source"));
-      source.append(item.source_id ? article(item.source_id) : node("p","Question-based task; no source article."));
-      target.append(node("h3","Proposed destination"),article(item.target_id));columns.append(source,target);card.append(columns);
-      card.append(node("p",item.existing_link===null ? "Existing-link status: not applicable to a question-based task." : `Already linked from source in the saved collection: ${item.existing_link ? "yes" : "no"}.`,{class:"url"}));
+      source.append(node("h3",item.source_id ? "Page the reader is on" : "Question to answer"));
+      source.append(item.source_id ? article(item.source_id) : node("p",item.question));
+      target.append(node("h3","Suggested article"),article(item.target_id));columns.append(source,target);card.append(columns);
+      if(item.existing_link!==null) card.append(node("p",`The first page already links to the suggested article: ${item.existing_link ? "yes" : "no"}.`,{class:"url"}));
       for (const passage of item.passages) {
         const evidence=node("div",null,{class:"evidence"}),left=node("div"),right=node("div");
-        left.append(node("h3",item.source_id ? "Original source passage" : "Source question"),node("pre",passage.source_passage || item.question));
-        right.append(node("h3","Original destination passage"),node("pre",passage.target_passage));evidence.append(left,right);card.append(evidence);
+        left.append(node("h3",item.source_id ? "Short extract from the first page" : "Question"),node("pre",passage.source_passage || item.question));
+        right.append(node("h3","Short extract from the suggested article"),node("pre",passage.target_passage));evidence.append(left,right);card.append(evidence);
       }
-      const rating=node("fieldset",null,{class:"rating"}),choices=node("div",null,{class:"choices"});rating.append(node("legend","Your decision"));
+      const rating=node("fieldset",null,{class:"rating"}),choices=node("div",null,{class:"choices"});rating.append(node("legend","Choose one answer"));
       for (const [value,label] of [["useful","Useful"],["not_useful","Not useful"],["unsure","Unsure"]]) {
         const input=node("input",null,{type:"radio",name:`decision-${item.item_id}`,value});input.checked=row(item.item_id).decision===value;
         input.addEventListener("change",()=>{state.rows[item.item_id]={...row(item.item_id),decision:value};save();refresh(false);});
         const wrapper=node("label");wrapper.append(input,document.createTextNode(label));choices.append(wrapper);
       }
       rating.append(choices);card.append(rating);
-      const label=node("label","Reason (optional)",{class:"reason"}),reason=node("textarea",null,{maxlength:"2000",rows:"2","aria-label":`Reason for ${item.item_id}`});reason.value=row(item.item_id).reason;
+      const label=node("label","Why? (optional)",{class:"reason"}),reason=node("textarea",null,{maxlength:"2000",rows:"2","aria-label":`Reason for example ${index+1}`});reason.value=row(item.item_id).reason;
       reason.addEventListener("input",()=>{state.rows[item.item_id]={...row(item.item_id),reason:reason.value};save();});label.append(reason);card.append(label);
-      const next=node("button","Next unreviewed",{type:"button"});next.addEventListener("click",()=>$("next").click());card.append(next);
+      const next=node("button","Next unanswered",{type:"button"});next.addEventListener("click",()=>$("next").click());card.append(next);
       $("items").append(card);cards.set(item.item_id,card);
     }
     refresh();
@@ -110,7 +112,9 @@
     value=String(value);if(free && /^[=+@\-\t\r\n]/.test(value)) value="'"+value;
     return '"'+value.replaceAll('"','""')+'"';
   }
-  $("export").addEventListener("click",()=>{
+  $("export").addEventListener("click",()=>{$("export-dialog").showModal();$("reviewer").focus();});
+  $("export-cancel").addEventListener("click",()=>$("export-dialog").close());
+  $("export-confirm").addEventListener("click",()=>{
     const rows=[fields.map(v=>cell(v)).join(",")];
     for(const item of data.items) {
       const r={schema_version:"3g-1",packet_id:data.packet_id,...item,reviewer:state.reviewer,human_attested:String(state.attest),prior_exposure:state.exposure,...row(item.item_id)};
@@ -118,18 +122,19 @@
     }
     const url=URL.createObjectURL(new Blob(["\uFEFF"+rows.join("\r\n")+"\r\n"],{type:"text/csv;charset=utf-8"}));
     const a=node("a",null,{href:url,download:`phase3g-review-${data.packet_id.slice(0,10)}.csv`});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    $("export-dialog").close();
   });
   $("import").addEventListener("change",async e=>{
     const file=e.target.files[0];if(!file)return;
-    try {if(file.size>1024*1024) throw Error("CSV exceeds 1 MiB.");const next=imported(await file.text());state=next;save();render();message("Draft restored; nothing submitted.");}
+    try {if(file.size>1024*1024) throw Error("CSV is too large.");const next=imported(await file.text());state=next;save();render();message("Your saved answers are restored. Nothing was sent online.");}
     catch(error){message(error.message);}e.target.value="";
   });
   $("reviewer").addEventListener("input",()=>{state.reviewer=$("reviewer").value;save();});
   $("attest").addEventListener("change",()=>{state.attest=$("attest").checked;save();});
   $("exposure").addEventListener("change",()=>{state.exposure=$("exposure").value;save();});
   $("task").addEventListener("change",()=>refresh());$("status").addEventListener("change",()=>refresh());
-  $("next").addEventListener("click",()=>{refresh();const item=data.items.find(i=>!cards.get(i.item_id).hidden && row(i.item_id).decision==="unreviewed");if(item){const card=cards.get(item.item_id);card.scrollIntoView();card.querySelector("input[type=radio]").focus({preventScroll:true});}else message("No unreviewed items in this filter.");});
-  $("clear").addEventListener("click",()=>{if(confirm("Clear this round's browser draft? Export first to keep it.")){state=blank();save();render();}});
+  $("next").addEventListener("click",()=>{refresh();const item=data.items.find(i=>!cards.get(i.item_id).hidden && row(i.item_id).decision==="unreviewed");if(item){const card=cards.get(item.item_id);card.scrollIntoView();card.querySelector("input[type=radio]").focus({preventScroll:true});}else message("No unanswered examples in this view.");});
+  $("clear").addEventListener("click",()=>{if(confirm("Clear your answers saved in this browser? Save a CSV first if you want to keep them.")){state=blank();save();render();}});
   for(const id of [...new Set(data.items.map(i=>i.case_id))].sort()) $("task").append(node("option",id,{value:id}));
   try {
     const draft=JSON.parse(localStorage.getItem(key)||"null");

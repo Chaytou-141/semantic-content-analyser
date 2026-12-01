@@ -47,7 +47,8 @@ export needs only tracked metadata and the new CSV, not the private source cache
 
 ## Reviewer instructions
 
-1. Open the HTML. Enter your name/ID, human-judgement statement and prior-exposure answer
+1. Open the HTML and review the cases. When you click Download my answers, enter your name/initials,
+   confirm you reviewed the cases yourself, and answer the prior-exposure question
    honestly. None is selected initially. Prior exposure is not the same as using AI in
    general: it concerns earlier discussion, judgements or retrieval results for these cases.
 2. Read each task criterion, question/source, destination and original passages. Expand
@@ -55,7 +56,7 @@ export needs only tracked metadata and the new CSV, not the private source cache
 3. Choose Useful, Not useful or Unsure and optionally explain. Similar topic alone is
    insufficient; consider the specific question and source intent. An additional useful
    link does not require the same criteria as a direct answer or duplicate-content flag.
-4. Use task/status filters and Next unreviewed. Unsure stays unresolved; it is not forced
+4. Use the group/status filters and Next unanswered. Unsure stays unresolved; it is not forced
    to Not useful. You may revise your own choices before submitting.
 5. Export CSV as a reliable backup. Browser drafts may persist and have no automatic
    expiry. Resume accepts only this new round's schema/fingerprint; invalid imports leave

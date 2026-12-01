@@ -1,21 +1,25 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-@@SCRIPT_HASH@@'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Editorial review — new round</title><style>@@STYLE@@
+<title>Article suggestion review</title><style>@@STYLE@@
+dialog{width:min(520px,calc(100% - 28px));max-height:calc(100vh - 28px);overflow:auto;border:1px solid #cfc5d6;border-radius:10px;padding:24px;color:#302938;background:white;box-shadow:0 22px 60px #30293833}dialog::backdrop{background:#30293888}dialog h2{margin:0 0 8px}dialog p{font-size:15px;color:#4c4354}dialog>label{display:block;margin:14px 0}.dialog-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:20px}#export-confirm{background:#3b2e47;color:white}
+:root{font-size:16px}.scope,footer p,.case,.criterion,.url,.rating legend,.toolbar label,dialog>label{font-size:14px;color:#4c4354}.scope{line-height:1.7}.case{font-weight:700;letter-spacing:.02em}.review-question{font-size:22px;line-height:1.35;margin:8px 0 12px;color:#302938}.case-context{font-size:16px;font-weight:600;background:#f8f5fa;border-radius:6px;padding:12px 15px}.criterion{line-height:1.65;padding:9px 14px;background:#faf8fc;border-left-color:#8b6c9c}.articles h3,.evidence h3{color:#302938}.evidence pre,.fulltext{font-size:15px;line-height:1.75}.choices label{font-size:15px;min-height:44px}.choices input{accent-color:#5f3d70}.reason{font-size:14px;color:#4c4354}
 @media(max-width:680px){.toolbar>.import{flex:1 1 100%;min-width:0}.toolbar>button{flex:1 1 130px}.toolbar .import input{max-width:100%}}
 </style></head>
 <body><main>
-<header><h1>Editorial review — new round</h1><p>Judge each proposed destination against its question or source article. These 44 recommendations cover seven tasks. The 15 separate overlap-investigation cases are outside this round.</p></header>
-<section class="reviewer">
-<label>Your name or reviewer ID<input id="reviewer" maxlength="100" autocomplete="off"></label>
-<label class="attest"><input id="attest" type="checkbox">I am a human reviewer and these are my own judgements.</label>
-<label>Have you previously seen judgements, retrieval results or discussion of these cases?
-<select id="exposure"><option value="unreported">Choose an answer</option><option value="none">No prior exposure to these cases</option><option value="screened">Yes, I have seen earlier assessments or results</option><option value="unsure">I am unsure</option></select></label>
-<p>Please answer honestly. Prior exposure is retained as provenance; it does not erase your review. For this round's eligible metrics, a named human must attest and report no prior exposure. This statement is self-reported, not identity verification. Do not consult earlier packets or assessments while reviewing.</p>
-</section>
-<div class="toolbar"><label>Task<select id="task"><option value="all">All tasks</option></select></label><label>Show<select id="status"><option value="all">All decisions</option><option value="unreviewed">Unreviewed</option><option value="unsure">Unsure</option><option value="decided">Useful / Not useful</option></select></label><button id="next" type="button">Next unreviewed</button><button id="export" type="button">Export review CSV</button><label class="import">Resume this round<input id="import" type="file" accept=".csv,text/csv"></label></div>
+<dialog id="export-dialog" aria-labelledby="export-title">
+<h2 id="export-title">Save your answers</h2>
+<p>Enter your name and answer the question below before downloading your answer file.</p>
+<label>Your name or initials<input id="reviewer" maxlength="100" autocomplete="off"></label>
+<label class="attest"><input id="attest" type="checkbox">I reviewed these cases myself.</label>
+<label>Before today, had you seen anyone else's answers or the app's results for these examples?
+<select id="exposure"><option value="unreported">Choose an answer</option><option value="none">No, I had not seen them</option><option value="screened">Yes, I had seen them</option><option value="unsure">I am not sure</option></select></label>
+<p>Please answer honestly. It helps us understand how independent your review is.</p>
+<div class="dialog-actions"><button id="export-cancel" type="button">Back to review</button><button id="export-confirm" type="button">Download answers</button></div>
+</dialog>
+<div class="toolbar"><label>Question group<select id="task"><option value="all">All groups</option></select></label><label>Show<select id="status"><option value="all">All answers</option><option value="unreviewed">Not answered</option><option value="unsure">Unsure</option><option value="decided">Useful / Not useful</option></select></label><button id="next" type="button">Next unanswered</button><button id="export" type="button">Download my answers</button><label class="import">Continue from a saved answer file<input id="import" type="file" accept=".csv,text/csv"></label></div>
 <p id="progress" role="status" aria-live="polite"></p><p id="message" role="alert" hidden></p>
-<p class="scope">Useful means the destination helps with this specific task. Not useful means it does not. Choose Unsure if context is insufficient. Read the full saved articles when passages alone are inconclusive. Related content and a useful additional link are different tasks. Existing-link status is a saved fact, not a new live check.</p>
+<p class="scope">Each example asks whether an article answers a question or would make a helpful link. Read both extracts, then choose one answer: Useful, Not useful, or Unsure. Open the full articles if you need more detail. These examples do not ask whether two articles are duplicates.</p>
 <div id="items"></div><p id="empty" hidden>No items match this filter.</p>
-<footer><button id="clear" type="button">Clear this browser draft</button><p>Export and send the CSV to the review coordinator; nothing uploads automatically. Drafts may persist in this browser. Article content is private review material: do not publish it without permission. No website requests are made.</p></footer>
+<footer><button id="clear" type="button">Clear my answers in this browser</button><p>When finished, download your answers and send the file privately to the person who gave you this review. Nothing is uploaded automatically. Please keep the article text private.</p></footer>
 </main><script type="application/json" id="review-data">@@DATA@@</script><script>@@SCRIPT@@</script></body></html>
