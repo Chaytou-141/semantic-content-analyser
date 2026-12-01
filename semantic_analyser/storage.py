@@ -92,6 +92,11 @@ class Store:
                     chosen INTEGER NOT NULL, note TEXT NOT NULL,
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS content_briefs (
+                    query TEXT PRIMARY KEY, collection_revision TEXT NOT NULL,
+                    dataset_hash TEXT NOT NULL, payload TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
             """)
             if not connection.execute("SELECT 1 FROM metadata WHERE key='initialised'").fetchone():
                 connection.executemany("INSERT INTO articles VALUES (?, ?)",
@@ -133,6 +138,7 @@ class Store:
             connection.execute("DELETE FROM cluster_exclusions")
             connection.execute("DELETE FROM search_data")
             connection.execute("DELETE FROM topic_decisions")
+            connection.execute("DELETE FROM content_briefs")
             self.bump_revision(connection)
             if before_commit:
                 before_commit()
@@ -150,6 +156,7 @@ class Store:
             connection.execute("DELETE FROM cluster_exclusions")
             connection.execute("DELETE FROM search_data")
             connection.execute("DELETE FROM topic_decisions")
+            connection.execute("DELETE FROM content_briefs")
             self.bump_revision(connection)
             if before_commit:
                 before_commit()
@@ -176,6 +183,7 @@ class Store:
             prior = connection.execute('SELECT dataset_hash FROM search_data WHERE id=1').fetchone()
             if prior is None or prior[0] != dataset_hash:
                 connection.execute('DELETE FROM topic_decisions')
+                connection.execute('DELETE FROM content_briefs')
             connection.execute('''INSERT INTO search_data (id,collection_revision,dataset_hash,payload)
                 VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET
                 collection_revision=excluded.collection_revision,dataset_hash=excluded.dataset_hash,
@@ -195,12 +203,36 @@ class Store:
             row = connection.execute('SELECT collection_revision,dataset_hash FROM search_data WHERE id=1').fetchone()
             if row != (revision, dataset_hash):
                 raise ValueError('The saved reports changed. Reload the topic map before saving.')
+            prior = connection.execute('SELECT decision,chosen FROM topic_decisions WHERE query=?', (query,)).fetchone()
+            if prior != (decision, int(chosen)):
+                connection.execute('DELETE FROM content_briefs WHERE query=?', (query,))
             connection.execute('''INSERT INTO topic_decisions
                 (query,collection_revision,dataset_hash,decision,chosen,note) VALUES (?,?,?,?,?,?)
                 ON CONFLICT(query) DO UPDATE SET collection_revision=excluded.collection_revision,
                 dataset_hash=excluded.dataset_hash,decision=excluded.decision,
                 chosen=excluded.chosen,note=excluded.note,updated_at=CURRENT_TIMESTAMP''',
                 (query, revision, dataset_hash, decision, int(chosen), note))
+            if before_commit:
+                before_commit()
+
+    def content_brief(self, revision, dataset_hash, query):
+        with self.connect() as connection:
+            row = connection.execute('''SELECT payload FROM content_briefs
+                WHERE query=? AND collection_revision=? AND dataset_hash=?''',
+                (query, revision, dataset_hash)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def save_content_brief(self, revision, dataset_hash, query, payload, before_commit=None):
+        with self.connect() as connection:
+            source = connection.execute('SELECT collection_revision,dataset_hash FROM search_data WHERE id=1').fetchone()
+            choice = connection.execute('SELECT decision,chosen FROM topic_decisions WHERE query=?', (query,)).fetchone()
+            if source != (revision, dataset_hash) or choice not in {('new', 1), ('refresh', 1)}:
+                raise ValueError('The selected topic changed. Reload its brief before saving.')
+            connection.execute('''INSERT INTO content_briefs
+                (query,collection_revision,dataset_hash,payload) VALUES (?,?,?,?)
+                ON CONFLICT(query) DO UPDATE SET collection_revision=excluded.collection_revision,
+                dataset_hash=excluded.dataset_hash,payload=excluded.payload,updated_at=CURRENT_TIMESTAMP''',
+                (query, revision, dataset_hash, json.dumps(payload, ensure_ascii=False)))
             if before_commit:
                 before_commit()
 

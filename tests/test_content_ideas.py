@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from semantic_analyser.api import create_app
 from semantic_analyser.config import Settings
 from semantic_analyser.content_ideas import ExportError, suggest_topics
+from semantic_analyser.content_briefs import brief_for, valid_existing_url
 from semantic_analyser.schemas import Article
 
 
@@ -109,6 +110,25 @@ def test_api_requires_revision_and_does_not_change_collection(client):
     assert client.post('/api/content-ideas', json=payload, headers={'If-Match': 'old'}).status_code == 409
 
 
+def test_page_review_uses_only_imported_matching_pages(client):
+    revision = client.get('/api/articles').json()['collection_revision']
+    imported = client.post('/api/articles/import', json={'csv_text': (
+        'id,title,body,url\nA,Best coffee machines,Choose a coffee machine for your cafe.,https://example.com/best-coffee-machines/\n')}, headers={'If-Match': revision})
+    revision = imported.json()['collection_revision']
+    headers = {'If-Match': revision}
+    pages = PAGES + 'https://example.com/best-coffee-machine-guide/,0,10,0%,10\n'
+    saved = client.post('/api/content-ideas/save', json={'queries_csv': QUERIES, 'pages_csv': pages, 'planner_csv': PLANNER}, headers=headers).json()
+    identity = {'dataset_hash': saved['dataset_hash'], 'query': 'best coffee machine'}
+    response = client.post('/api/content-ideas/page-review', json=identity, headers=headers)
+    assert response.status_code == 200
+    results = {page['url']: page['match'] for page in response.json()['pages']}
+    assert 'coffee machine' in results['https://example.com/best-coffee-machines/']['passage'].lower()
+    assert results['https://example.com/best-coffee-machine-guide/'] is None
+    assert response.json()['collection_matches'][0]['id'] == 'A'
+    assert {page['status'] for page in response.json()['pages']} == {'matched', 'not_imported'}
+    assert client.post('/api/content-ideas/page-review', json={**identity, 'dataset_hash': '0' * 64}, headers=headers).status_code == 409
+
+
 def test_visitor_workspaces_use_their_own_articles(tmp_path, engine):
     settings = Settings(database_path=tmp_path / 'local.sqlite3', workspace_mode='visitor',
                         visitor_root=tmp_path / 'visitors', password='', secret='test-secret-' * 4)
@@ -196,3 +216,138 @@ def test_saved_reports_are_private_to_visitor(tmp_path, engine):
         assert call(second, '/api/content-ideas/decision', choice).status_code == 409
         assert call(first, '/api/content-ideas/decision', choice).status_code == 200
         assert call(second, '/api/content-ideas/saved', {}).json()['saved'] is False
+        identity = {key: choice[key] for key in ('dataset_hash', 'query')}
+        assert call(second, '/api/content-ideas/brief', identity).status_code == 409
+        brief = call(first, '/api/content-ideas/brief', identity).json()
+        assert brief['saved'] is False
+        save_fields = {key: value for key, value in brief['fields'].items() if key != 'draft_body'}
+        saved_plan = call(first, '/api/content-ideas/brief/save', {**identity, **save_fields})
+        assert saved_plan.status_code == 200
+        assert call(second, '/api/content-ideas/brief', identity).status_code == 409
+        assert call(first, '/api/content-ideas/brief', identity).json()['saved'] is True
+        assert call(second, '/api/content-ideas/brief/draft',
+                    {**identity, 'plan_fingerprint': saved_plan.json()['plan_fingerprint'],
+                     'draft_body': 'Private draft'}).status_code == 409
+
+
+def test_content_brief_requires_saved_choice_and_preserves_evidence(tmp_path, engine):
+    settings = Settings(database_path=tmp_path / 'brief.sqlite3', password='', production=False)
+    payload = {'queries_csv': QUERIES, 'pages_csv': PAGES, 'planner_csv': PLANNER}
+    with TestClient(create_app(settings, engine), headers={'X-Workspace-Request': 'true'}) as client:
+        revision = client.get('/api/articles').json()['collection_revision']
+        headers = {'If-Match': revision}
+        saved = client.post('/api/content-ideas/save', json=payload, headers=headers).json()
+        query = saved['candidates'][0]['query']
+        identity = {'dataset_hash': saved['dataset_hash'], 'query': query}
+        assert client.post('/api/content-ideas/brief', json=identity, headers=headers).status_code == 409
+        choice = {**identity, 'decision': 'new', 'chosen': True, 'note': ''}
+        assert client.post('/api/content-ideas/decision', json=choice, headers=headers).status_code == 200
+        brief = client.post('/api/content-ideas/brief', json=identity, headers=headers).json()
+        assert brief['query_evidence'] == {'clicks': 4, 'impressions': 120}
+        assert brief['planner_evidence']['term'] == 'chest freezer'
+        assert brief['fields']['meta_description'].startswith('Explore how to choose a chest freezer.')
+        assert brief['fields']['slug'] == 'how-to-choose-a-chest-freezer'
+        fields = {**{key: value for key, value in brief['fields'].items() if key != 'draft_body'},
+                  'seo_title': 'Choosing a chest freezer',
+                  'outline_notes': 'Verify existing coverage and reader needs.'}
+        assert client.post('/api/content-ideas/brief/save', json={**identity, **fields}, headers=headers).status_code == 200
+        assert client.post('/api/content-ideas/brief', json=identity, headers=headers).json()['fields'] == {**fields, 'draft_body': ''}
+        assert client.post('/api/content-ideas/brief/save', json={**identity, **fields,
+                           'existing_url': 'https://example.com/freezer'}, headers=headers).status_code == 422
+        assert client.post('/api/content-ideas/decision', json={**choice, 'decision': 'hold', 'chosen': False},
+                           headers=headers).status_code == 200
+        assert client.post('/api/content-ideas/brief', json=identity, headers=headers).status_code == 409
+        assert client.post('/api/content-ideas/decision', json=choice, headers=headers).status_code == 200
+        assert client.post('/api/content-ideas/brief', json=identity, headers=headers).json()['saved'] is False
+        changed = client.post('/api/content-ideas/save', json={**payload,
+            'queries_csv': QUERIES + 'how to clean a chest freezer,1,30,3%,9\n'}, headers=headers)
+        assert changed.status_code == 200
+        assert changed.json()['dataset_hash'] != identity['dataset_hash']
+        assert client.post('/api/content-ideas/brief', json=identity, headers=headers).status_code == 409
+
+
+def test_refresh_brief_url_must_come_from_pages_report(tmp_path, engine):
+    settings = Settings(database_path=tmp_path / 'refresh.sqlite3', password='', production=False)
+    with TestClient(create_app(settings, engine), headers={'X-Workspace-Request': 'true'}) as client:
+        revision = client.get('/api/articles').json()['collection_revision']
+        headers = {'If-Match': revision}
+        saved = client.post('/api/content-ideas/save', json={
+            'queries_csv': QUERIES, 'pages_csv': PAGES, 'planner_csv': PLANNER,
+            'page_report_zip_base64': page_report()}, headers=headers).json()
+        identity = {'dataset_hash': saved['dataset_hash'], 'query': saved['candidates'][0]['query']}
+        client.post('/api/content-ideas/decision', json={**identity, 'decision': 'refresh',
+                    'chosen': True}, headers=headers)
+        brief = client.post('/api/content-ideas/brief', json=identity, headers=headers).json()
+        assert brief['fields']['existing_url'] == 'https://example.com/freezer'
+        assert brief['confirmed_query_page']['clicks'] == 4
+        fields = {**brief['fields'], 'existing_url': 'https://other.example/private'}
+        assert client.post('/api/content-ideas/brief/save', json={**identity, **fields}, headers=headers).status_code == 422
+        save_fields = {key: value for key, value in brief['fields'].items() if key != 'draft_body'}
+        assert client.post('/api/content-ideas/brief/save', json={**identity, **save_fields,
+                           'existing_url': 'https://example.com/not-in-report'}, headers=headers).status_code == 422
+        assert client.post('/api/content-ideas/brief/save', json={**identity, **save_fields}, headers=headers).status_code == 200
+        assert client.post('/api/articles/reset', json={}, headers=headers).status_code == 200
+        assert client.post('/api/content-ideas/brief', json=identity,
+                           headers={'If-Match': client.get('/api/articles').json()['collection_revision']}).status_code == 409
+
+
+def test_brief_excludes_pages_from_another_host_in_a_mixed_export():
+    candidate = suggest_topics([Article(id='A', title='Chest freezer guide', body='Text',
+        url='https://example.com/freezer')], QUERIES,
+        PAGES + 'https://other.example/chest-freezer,2,50,4%,10\n', PLANNER)['candidates'][0]
+    brief = brief_for(candidate, 'refresh',
+        PAGES + 'https://other.example/chest-freezer,2,50,4%,10\n', 'example.com')
+    assert all('other.example' not in page for page in brief['available_page_urls'])
+    assert valid_existing_url('https://example.com/freezer', brief['available_page_urls'])
+    assert not valid_existing_url('https://other.example/chest-freezer', brief['available_page_urls'])
+
+
+def test_pillar_plan_unlocks_draft_and_changing_pillar_clears_it(tmp_path, engine):
+    settings = Settings(database_path=tmp_path / 'writing.sqlite3', password='', production=False)
+    with TestClient(create_app(settings, engine), headers={'X-Workspace-Request': 'true'}) as client:
+        revision = client.get('/api/articles').json()['collection_revision']
+        headers = {'If-Match': revision}
+        saved = client.post('/api/content-ideas/save', json={
+            'queries_csv': QUERIES, 'pages_csv': PAGES, 'planner_csv': PLANNER}, headers=headers).json()
+        identity = {'dataset_hash': saved['dataset_hash'], 'query': saved['candidates'][0]['query']}
+        client.post('/api/content-ideas/decision', json={**identity, 'decision': 'new',
+                    'chosen': True}, headers=headers)
+        brief = client.post('/api/content-ideas/brief', json=identity, headers=headers).json()
+        fields = {key: value for key, value in brief['fields'].items() if key != 'draft_body'}
+        assert client.post('/api/content-ideas/brief/draft', json={
+            **identity, 'plan_fingerprint': '0' * 24,
+            'draft_body': 'Draft before a pillar'}, headers=headers).status_code == 409
+        assert client.post('/api/content-ideas/brief/save', json={
+            **identity, **fields, 'pillar_mode': 'existing', 'pillar_id': 'missing'},
+            headers=headers).status_code == 422
+        planned = client.post('/api/content-ideas/brief/save', json={
+            **identity, **fields, 'pillar_mode': 'new', 'pillar_title': 'Chest freezer guide'},
+            headers=headers)
+        assert planned.status_code == 200
+        fingerprint = planned.json()['plan_fingerprint']
+        draft = '<script>alert(1)</script> is user text, not executable markup.'
+        assert client.post('/api/content-ideas/brief/draft', json={
+            **identity, 'plan_fingerprint': fingerprint, 'draft_body': draft},
+            headers=headers).status_code == 200
+        assert client.post('/api/content-ideas/brief', json=identity,
+                           headers=headers).json()['fields']['draft_body'] == draft
+        assert client.post('/api/content-ideas/brief/save', json={
+            **identity, **fields, 'pillar_mode': 'new', 'pillar_title': 'Chest freezer guide'},
+            headers=headers).json()['fields']['draft_body'] == draft
+        assert client.post('/api/content-ideas/brief/draft', json={
+            **identity, 'plan_fingerprint': fingerprint,
+            'draft_body': 'x' * 20001}, headers=headers).status_code == 422
+        changed = client.post('/api/content-ideas/brief/save', json={
+            **identity, **fields, 'pillar_mode': 'new', 'pillar_title': 'Freezer planning guide'},
+            headers=headers).json()
+        assert changed['fields']['draft_body'] == ''
+        assert client.post('/api/content-ideas/brief/draft', json={
+            **identity, 'plan_fingerprint': fingerprint, 'draft_body': 'Stale'},
+            headers=headers).status_code == 409
+        assert client.post('/api/content-ideas/brief/save', json={
+            **identity, **fields, 'pillar_mode': 'existing', 'pillar_id': 'A01',
+            'pillar_title': 'Incompatible title'}, headers=headers).status_code == 422
+        existing = client.post('/api/content-ideas/brief/save', json={
+            **identity, **fields, 'pillar_mode': 'existing', 'pillar_id': 'A01'},
+            headers=headers).json()
+        assert existing['fields']['pillar_id'] == 'A01'

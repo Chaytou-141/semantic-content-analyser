@@ -71,7 +71,8 @@ def test_cluster_map_is_readable_and_pillar_needs_editor_confirmation(width):
         page.goto('http://offline.test/#clusters')
         expect(page.locator('#view-clusters')).to_be_visible()
         assert 'Instrument Sans' in page.locator('#view-clusters').evaluate('(node) => getComputedStyle(node).fontFamily')
-        assert page.locator('#view-clusters').evaluate('(node) => getComputedStyle(node).color') == 'rgb(64, 52, 73)'
+        assert page.locator('#view-clusters').evaluate('(node) => getComputedStyle(node).color') == 'rgb(45, 36, 53)'
+        assert page.locator('#view-clusters').evaluate('(node) => getComputedStyle(node).fontWeight') == '500'
         active = page.locator('#analysis-nav .nav-item.active').bounding_box()
         assert active['x'] >= 0 and active['x'] + active['width'] <= width
         page.locator('#clusters-form button').click()

@@ -256,21 +256,21 @@ async function start() {
 }
 
 function navigate(view) {
-  if (!["home", "search", "links", "overlap", "clusters", "collection", "evaluation"].includes(view)) view = "home";
+  if (!["home", "search", "links", "overlap", "clusters", "writing", "collection", "evaluation"].includes(view)) view = "home";
   state.view = view;
   document.querySelectorAll(".view").forEach((section) => { section.hidden = section.id !== `view-${view}`; });
-  $("#analysis-nav").hidden = !["search", "links", "overlap", "clusters"].includes(view);
+  $("#analysis-nav").hidden = !["search", "links", "overlap", "clusters", "writing"].includes(view);
   document.querySelectorAll(".utility-menu").forEach((menu) => { menu.open = false; });
   document.querySelectorAll(".nav-item").forEach((button) => {
     const active = button.dataset.view === view;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   });
-  if (["search", "links", "overlap", "clusters"].includes(view)) {
+  if (["search", "links", "overlap", "clusters", "writing"].includes(view)) {
     $("#analysis-nav .nav-item.active")?.scrollIntoView({ block: "nearest", inline: "center" });
   }
   document.querySelectorAll(".masthead-actions a[data-view]").forEach((link) => {
-    const active = link.dataset.view === view || (link.dataset.view === "search" && ["links", "overlap", "clusters"].includes(view));
+    const active = link.dataset.view === view || (link.dataset.view === "search" && ["links", "overlap", "clusters", "writing"].includes(view));
     if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   });
   if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
@@ -835,66 +835,311 @@ function renderIdeas(result, preferredQuery = state.selectedIdeaQuery) {
     root.append(el("p", { text: "No matching research-style queries were found. Check that the reports cover the same website and location." }));
     return;
   }
+  const steps = el("ol", { class: "planning-steps", "aria-label": "Content planning steps" },
+    el("li", { text: "Choose a topic" }),
+    el("li", { text: "Set page and pillar" }),
+    el("li", { text: "Write a draft" }));
+  function setStep(number) {
+    [...steps.children].forEach((step, index) => {
+      step.classList.toggle("current", index === number - 1);
+      if (index === number - 1) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    });
+  }
   const graph = el("div", { class: "topic-graph", role: "group", "aria-label": "Word-linked topic groups" });
+  const shortlist = el("section", { class: "topic-shortlist", "aria-label": "Suggested topics to review" },
+    el("div", { class: "shortlist-heading" },
+      el("h3", { text: "Choose a topic to investigate" }),
+      el("p", { text: "Ordered by impressions in your uploaded Search Console report. This is a review list, not a prediction of ranking or traffic." })));
   const detail = el("div", { class: "topic-detail", "aria-live": "polite" });
   const buttons = new Map();
   const groups = result.topic_groups || result.candidates.map((item) => ({ label: item.query, queries: [item.query] }));
   const byQuery = new Map(result.candidates.map((item) => [item.query, item]));
 
+  function renderBrief(brief, target) {
+    const fields = brief.fields;
+    setStep(brief.saved && ["existing", "new"].includes(fields.pillar_mode) ? 3 : 2);
+    const pageHints = [...new Set([
+      brief.confirmed_query_page?.url,
+      ...(brief.possible_pages || []).map((page) => page.url),
+      ...(brief.related_articles || []).map((article) => article.url),
+    ].filter(Boolean))];
+    const input = (label, key, limit, type = "text") => {
+      const field = el("input", { name: key, type, maxlength: String(limit), required: key === "focus_keyword" || key === "seo_title" });
+      field.value = fields[key] || "";
+      return el("label", {}, label, field);
+    };
+    const meta = el("textarea", { name: "meta_description", maxlength: "200", rows: "3", placeholder: "Write after checking the article's real answer. No description has been invented." });
+    meta.value = fields.meta_description || "";
+    const outline = el("textarea", { name: "outline_notes", maxlength: "3000", rows: "5", placeholder: "Key reader question, points to verify, sources to consult, and what this page should add." });
+    outline.value = fields.outline_notes || "";
+    const pillarMode = el("select", { name: "pillar_mode" },
+      el("option", { value: "undecided", text: "Choose how this topic fits" }),
+      el("option", { value: "existing", text: "Place under an existing pillar article" }),
+      el("option", { value: "new", text: "Plan this topic as a new pillar" }));
+    pillarMode.value = fields.pillar_mode || "undecided";
+    const pillarId = el("select", { name: "pillar_id" },
+      el("option", { value: "", text: "Choose an article to review as the pillar" }),
+      ...brief.pillar_candidates.map((article) => el("option", { value: article.id,
+        text: article.title + (article.title_word_match ? " · title-word match" : "") })));
+    pillarId.value = fields.pillar_id || "";
+    const pillarTitle = el("input", { name: "pillar_title", maxlength: "120", value: fields.pillar_title || "", placeholder: "Proposed main guide title" });
+    const pillarIdLabel = el("label", { class: "brief-wide" }, "Existing pillar article · check its purpose", pillarId);
+    const pillarTitleLabel = el("label", { class: "brief-wide" }, "Proposed new pillar title · no page is created yet", pillarTitle);
+    const pillarPreview = el("div", { class: "pillar-preview brief-wide" });
+    function updatePillarPreview() {
+      const article = brief.pillar_candidates.find((item) => item.id === pillarId.value);
+      pillarPreview.replaceChildren(article ? el("p", {},
+        "Check this article before making it a pillar: ",
+        el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer", text: article.title })) :
+        el("p", { text: "Choose an article to inspect its page." }));
+    }
+    function updatePillarChoice() {
+      pillarIdLabel.hidden = pillarMode.value !== "existing";
+      pillarTitleLabel.hidden = pillarMode.value !== "new";
+      pillarPreview.hidden = pillarMode.value !== "existing";
+      pillarId.disabled = pillarMode.value !== "existing";
+      pillarTitle.disabled = pillarMode.value !== "new";
+      if (pillarMode.value === "new" && !pillarTitle.value) pillarTitle.value = fields.seo_title || brief.query;
+      updatePillarPreview();
+    }
+    pillarMode.addEventListener("change", updatePillarChoice);
+    pillarId.addEventListener("change", updatePillarPreview);
+    updatePillarChoice();
+    const urlField = input("Existing page URL from Pages.csv", "existing_url", 2048, "url");
+    urlField.querySelector("input").setAttribute("list", "brief-page-hints");
+    const planStatus = el("p", { class: "brief-plan-status", text: brief.saved ? "Saved plan" : "Plan not saved yet" });
+    const form = el("form", { class: "content-brief-form", onsubmit: (event) => {
+      event.preventDefault();
+      if ($("#ideas-results .draft-status")?.textContent === "Unsaved changes" &&
+          !confirm("Your draft has unsaved changes. Save it before changing the content plan?")) return;
+      const values = Object.fromEntries(new FormData(event.currentTarget));
+      values.pillar_id ||= "";
+      values.pillar_title ||= "";
+      task("Saving your reviewable content brief…", async () => {
+        const saved = await api("/api/content-ideas/brief/save", {
+          dataset_hash: brief.dataset_hash, query: brief.query, ...values });
+        renderBrief(saved, target);
+        toast(saved.fields.pillar_mode === "undecided" ? "Brief saved. Choose a pillar plan to start writing." : "Content plan saved. You can now write your draft.");
+      });
+    } },
+    el("h4", { class: "brief-section-title", text: "Decide where this article belongs" }),
+    el("p", { class: "context-note", text: "The system has not identified a pillar automatically. Review article purpose before choosing an existing one, or plan a new main guide." }),
+    el("div", { class: "content-brief-fields pillar-fields" },
+      el("label", { class: "brief-wide" }, "Pillar plan", pillarMode), pillarIdLabel, pillarPreview, pillarTitleLabel),
+    el("h4", { class: "brief-section-title", text: "Prepare the article" }),
+    el("div", { class: "content-brief-fields" },
+      input("Focus keyword · editable starting phrase", "focus_keyword", 200),
+      input("Draft SEO title · check against actual page", "seo_title", 120),
+      brief.action === "new" ? input("Proposed URL slug · check availability", "slug", 120) : urlField,
+      el("datalist", { id: "brief-page-hints" }, ...pageHints.map((url) => el("option", { value: url }))),
+      el("label", { class: "brief-wide" }, "Meta description · write after reviewing the content", meta),
+      el("label", { class: "brief-wide" }, "Outline and editorial notes", outline)),
+    el("button", { class: "button primary", type: "submit", text: "Save plan and continue" }));
+    form.addEventListener("input", () => { planStatus.textContent = "Unsaved plan changes"; });
+    form.addEventListener("change", () => { planStatus.textContent = "Unsaved plan changes"; });
+    const writing = brief.saved && ["existing", "new"].includes(fields.pillar_mode)
+      ? renderWritingWorkspace(brief) : el("p", { class: "brief-writing-gate", text: "Choose and save a pillar plan to open the writing workspace." });
+    target.replaceChildren(el("section", { class: "content-brief", "aria-label": "Content brief" },
+      el("div", { class: "content-brief-heading" }, el("div", {},
+        el("p", { class: "brief-eyebrow", text: "Review before writing" }),
+        el("h3", { text: `Content brief · ${brief.query}` })),
+        el("span", { class: "topic-chosen", text: brief.saved ? "Saved plan" : "Unsaved starter" })),
+      el("p", { class: "context-note", text: `Website: ${brief.site}` }),
+      el("p", { text: brief.action === "new" ? "Proposed new page. Check existing coverage before creating it." : "Review an existing page. Choose its URL from your uploaded Pages report." }),
+      el("div", { class: "brief-evidence" },
+        el("div", {}, el("h4", { text: "Search Console query" }),
+          el("p", { text: `${number(brief.query_evidence.impressions)} impressions · ${number(brief.query_evidence.clicks)} clicks for this query in the uploaded period.` })),
+        el("div", {}, el("h4", { text: "Keyword Planner" }),
+          el("p", { text: `“${brief.planner_evidence.term}” · ${brief.planner_evidence.match} · average monthly searches: ${brief.planner_evidence.avg_monthly_searches || "unavailable"}. Planner estimates are not organic ranking forecasts.` }))),
+      brief.confirmed_query_page ? el("p", { class: "brief-confirmed", text: `Filtered Search Console report confirms this query appeared for ${brief.confirmed_query_page.url} (${number(brief.confirmed_query_page.impressions)} impressions).` }) :
+        el("p", { class: "context-note", text: "No query-to-page attribution was supplied. Page totals elsewhere in this report cover all queries." }),
+      brief.possible_pages.length ? el("details", { class: "brief-page-list" },
+        el("summary", { text: "Possible existing pages from URL words · inspect manually" }),
+        el("ul", {}, ...brief.possible_pages.map((page) => el("li", {},
+          el("a", { href: page.url, target: "_blank", rel: "noopener noreferrer", text: page.url }))))) : null,
+      el("h4", { text: "Existing pages and links to inspect" }),
+      brief.related_articles.length ? el("ul", {}, ...brief.related_articles.map((article) => el("li", {},
+        article.url ? el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer", text: article.title }) : el("span", { text: article.title })))) :
+        el("p", { class: "context-note", text: "No article title-word match. Inspect the site manually for existing answers and possible links." }),
+      el("p", { class: "context-note", text: "Possible links require a source passage and editorial review; no link recommendation or overlap score has been calculated for unwritten content." }),
+      form, planStatus, writing, el("p", { class: "brief-disclaimer", text: brief.notice })));
+    const reopen = target.parentElement?.querySelector(".button.secondary");
+    if (reopen) reopen.hidden = true;
+  }
+
+  function renderWritingWorkspace(brief) {
+    const editor = el("textarea", { name: "draft_body", maxlength: "20000", rows: "20",
+      placeholder: "Write your opening, main points and conclusion here. Use blank lines for paragraphs. Check every claim and source before publishing." });
+    editor.value = brief.fields.draft_body || "";
+    const wordCount = () => editor.value.trim().split(/\s+/u).filter(Boolean).length;
+    const count = el("span", { class: "draft-count", text: wordCount() + " words · 20,000 character limit" });
+    const status = el("span", { class: "draft-status", text: brief.fields.draft_body ? "Saved draft" : "No draft text saved yet" });
+    const download = el("button", { class: "button", type: "button", text: "Download HTML draft", disabled: !brief.fields.draft_body,
+      onclick: () => {
+        const escape = (value) => String(value).replace(/[&<>"']/gu, (character) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+        const paragraphs = (brief.fields.draft_body || "").trim().split(/\n\s*\n/u)
+          .filter(Boolean).map((part) => "<p>" + escape(part).replace(/\n/gu, "<br>") + "</p>").join("\n");
+        const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>' +
+          escape(brief.fields.seo_title) + '</title><meta name="description" content="' +
+          escape(brief.fields.meta_description) + '"></head><body><main><h1>' +
+          escape(brief.fields.seo_title) + '</h1>' + paragraphs + '</main></body></html>';
+        const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+        const anchor = el("a", { href: url, download: (brief.fields.slug || "content-draft") + ".html" });
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } });
+    editor.addEventListener("input", () => {
+      count.textContent = wordCount() + " words · 20,000 character limit";
+      status.textContent = "Unsaved changes";
+      download.disabled = true;
+    });
+    const form = el("form", { class: "content-draft-form", onsubmit: (event) => {
+      event.preventDefault();
+      task("Saving your draft…", async () => {
+        const saved = await api("/api/content-ideas/brief/draft", {
+          dataset_hash: brief.dataset_hash, query: brief.query,
+          plan_fingerprint: brief.plan_fingerprint, draft_body: editor.value });
+        brief.fields.draft_body = saved.draft_body;
+        status.textContent = saved.draft_body ? "Saved draft" : "No draft text saved yet";
+        download.disabled = !saved.draft_body;
+        toast("Draft saved in this temporary workspace.");
+      });
+    } }, el("label", {}, "Article draft", editor),
+    el("div", { class: "draft-actions" }, count, status,
+      el("button", { class: "button primary", type: "submit", text: "Save draft" }), download));
+    return el("section", { class: "writing-workspace", "aria-label": "Writing workspace" },
+      el("h4", { text: "Write and review your draft" }),
+      el("p", { text: "Start with the reader's question. Use the evidence above to plan, then verify facts, originality and links yourself. This editor does not generate or publish content." }),
+      form);
+  }
+
   function showTopic(query) {
     const item = byQuery.get(query);
     if (!item) return;
+    if (state.selectedIdeaQuery && state.selectedIdeaQuery !== query &&
+        (detail.querySelector(".draft-status")?.textContent === "Unsaved changes" ||
+         detail.querySelector(".brief-plan-status")?.textContent === "Unsaved plan changes") &&
+        !confirm("This topic has unsaved changes. Save them before choosing another topic?")) return;
     state.selectedIdeaQuery = query;
-    for (const [name, button] of buttons) {
+    for (const [name, entries] of buttons) for (const button of entries) {
       const active = name === query;
       button.setAttribute("aria-pressed", String(active));
       button.classList.toggle("active", active);
     }
     const recorded = (result.decisions || {})[query] || { decision: "undecided", chosen: false, note: "" };
+    setStep(recorded.chosen ? 2 : 1);
     const pages = item.matching_page_urls || [];
     const pageList = pages.length
-      ? el("ul", {}, ...pages.map((page) => el("li", {},
+      ? el("ul", { class: "idea-page-list" }, ...pages.map((page) => el("li", {},
           el("a", { href: page.url, target: "_blank", rel: "noopener noreferrer", text: page.url }),
-          el("span", { text: ` · ${number(page.clicks)} clicks, ${number(page.impressions)} impressions (all queries)` }))))
+          el("span", { text: `${number(page.clicks)} clicks · ${number(page.impressions)} impressions` }),
+          el("button", { class: "text-button", type: "button", text: "This page answers the question", onclick: () => {
+            const finding = `I reviewed this page and it answers the question: ${page.url}`;
+            const updated = note.value.includes(finding) ? note.value : note.value ? `${note.value}\n${finding}` : finding;
+            if (updated.length > 500) { toast("Your note is too long to add this page. Shorten it first."); note.focus(); return; }
+            choice.value = "refresh";
+            note.value = updated;
+            note.dispatchEvent(new Event("input", { bubbles: true }));
+            form.scrollIntoView({ behavior: "smooth", block: "start" });
+            choice.focus({ preventScroll: true });
+          } }))))
       : el("p", { class: "context-note", text: "No URL-word match in the exported pages; this does not prove the site lacks an answer." });
-    const articleList = item.related_articles.length
-      ? el("ul", {}, ...item.related_articles.map((article) => el("li", {},
-          article.url ? el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer", text: article.title }) : el("span", { text: article.title }),
-          article.page_metrics ? el("span", { text: ` · page: ${number(article.page_metrics.clicks)} clicks, ${number(article.page_metrics.impressions)} impressions (all queries)` }) : null)))
-      : el("p", { class: "context-note", text: "No title-word match in this collection; this does not prove a content gap." });
+    const pageReview = el("div", { class: "page-review", "aria-live": "polite" });
+    const reviewButton = el("button", { class: "button secondary", type: "button", text: "Find related articles in my collection", onclick: () => {
+      if (state.busy) return;
+      reviewButton.disabled = true;
+      pageReview.replaceChildren(el("p", { text: "Checking imported pages…" }));
+      task("Checking imported page text…", async () => {
+        try {
+          const review = await api("/api/content-ideas/page-review", { dataset_hash: result.dataset_hash, query });
+          if (state.selectedIdeaQuery !== query) return;
+          const noMatch = review.pages.filter((page) => page.status === "no_positive_match").length;
+          const unchecked = review.pages.filter((page) => page.status === "not_imported");
+          pageReview.replaceChildren(unchecked.length ? el("section", { class: "page-review-unchecked" },
+              el("h4", { text: `${unchecked.length} website ${unchecked.length === 1 ? "page needs" : "pages need"} checking` }),
+              el("p", { text: "These pages are not in your imported collection, so their text was not analysed. Open a page to review it before deciding whether to write a new one." }),
+              el("ul", {}, ...unchecked.map((page) => el("li", {}, el("a", { href: page.url, target: "_blank", rel: "noopener noreferrer", text: page.url }))))) : null,
+            el("div", { class: "page-review-heading" }, el("h4", { text: "Other related articles" }),
+              el("p", { text: `Compared this topic with ${review.article_count} imported articles. These passages discuss related subjects; check whether each article answers the same question.` })),
+            review.collection_matches.length ? el("div", { class: "page-review-matches" }, ...review.collection_matches.map((match) => el("article", { class: "page-review-item" },
+              el("div", { class: "page-review-title" }, el("strong", { text: match.title }), el("span", { text: `Similarity ${match.score.toFixed(2)}` })),
+              match.url ? el("a", { href: match.url, target: "_blank", rel: "noopener noreferrer", text: "Open original article ↗" }) : null,
+              el("p", { class: "page-review-label", text: "A passage related to this topic" }), el("blockquote", { text: match.passage }))))
+              : el("p", { class: "page-review-empty", text: "No matching passages were found in the imported collection. This does not mean the website lacks a relevant page." }),
+            noMatch ? el("p", { class: "page-review-status", text: `${noMatch} imported page(s) had no passage with a positive similarity score.` }) : null);
+        } catch (error) { pageReview.replaceChildren(el("p", { text: "Could not check the pages. Please try again." })); throw error; }
+        finally { reviewButton.disabled = false; }
+      });
+    } });
     const choice = el("select", {}, el("option", { value: "undecided", text: "Not decided" }),
       el("option", { value: "new", text: "Investigate a new page" }),
       el("option", { value: "refresh", text: "Review an existing page" }),
       el("option", { value: "hold", text: "Hold for now" }));
     choice.value = recorded.decision;
-    const chosen = el("input", { type: "checkbox", checked: recorded.chosen });
-    choice.addEventListener("change", () => { if (!["new", "refresh"].includes(choice.value)) chosen.checked = false; });
     const note = el("textarea", { rows: "3", maxlength: "500", placeholder: "Why did you choose this? Optional." });
     note.value = recorded.note;
     const form = el("form", { class: "topic-decision-form", onsubmit: (event) => {
       event.preventDefault();
       task("Saving your topic choice…", async () => {
+        const chosen = ["new", "refresh"].includes(choice.value);
         const saved = await api("/api/content-ideas/decision", {
-          dataset_hash: result.dataset_hash, query, decision: choice.value, chosen: chosen.checked, note: note.value });
+          dataset_hash: result.dataset_hash, query, decision: choice.value, chosen, note: note.value });
         result.decisions ||= {};
         result.decisions[query] = { decision: saved.decision, chosen: saved.chosen, note: saved.note };
         renderIdeas(result, query);
-        toast("Topic choice saved in this temporary workspace.");
+        if (saved.chosen) {
+          const brief = await api("/api/content-ideas/brief", { dataset_hash: result.dataset_hash, query });
+          const area = $("#ideas-results .content-brief-area");
+          renderBrief(brief, area);
+          area.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        toast(saved.chosen ? "Topic saved. Choose a pillar plan next." : "Topic decision saved.");
       });
-    } }, el("label", {}, "Editorial action", choice),
-    el("label", { class: "checkbox-label" }, chosen, "Select for a future brief"),
-    el("label", { class: "topic-note-field" }, "Your note", note), el("button", { class: "button primary", type: "submit", text: "Save topic choice" }));
+    } }, el("div", { class: "topic-decision-intro" }, el("h4", { text: "What would you like to do?" }), el("p", { text: "Check the existing pages before choosing your next step." })), el("label", {}, "Your decision", choice),
+    el("label", { class: "topic-note-field" }, "Your note", note), el("button", { class: "button primary", type: "submit", text: "Save and continue" }));
+    const briefArea = el("div", { class: "content-brief-area" });
+    const briefButton = recorded.chosen ? el("button", { class: "button secondary", type: "button", text: "Open content brief", onclick: () => {
+      task("Preparing the selected topic brief…", async () => {
+        const brief = await api("/api/content-ideas/brief", { dataset_hash: result.dataset_hash, query });
+        if (state.selectedIdeaQuery === query) {
+          renderBrief(brief, briefArea);
+          briefArea.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    } }) : null;
     detail.replaceChildren(el("article", { class: "idea-card" },
       el("div", { class: "idea-card-heading" }, el("h3", { text: item.query }),
         recorded.chosen ? el("span", { class: "topic-chosen", text: "Selected for brief" }) : null),
-      el("p", { text: `Search Console: ${number(item.impressions)} impressions, ${number(item.clicks)} clicks · Planner term: “${item.planner_term}” (${item.planner_match}), average monthly searches: ${item.planner_avg_monthly_searches || "unavailable"}` }),
+      el("div", { class: "idea-metrics" },
+        el("div", {}, el("span", { text: "Search Console · this query" }), el("strong", { text: `${number(item.impressions)} impressions · ${number(item.clicks)} clicks` })),
+        el("div", {}, el("span", { text: "Keyword Planner · " + (item.planner_match === "exact" ? "exact phrase" : "related wording") }), el("strong", { text: item.planner_term }), el("small", { text: `Average monthly searches: ${item.planner_avg_monthly_searches || "unavailable"}` }))),
       item.confirmed_query_page ? el("p", { class: "confirmed-page", text: `Page-filtered Search Console evidence: this page appeared for the query with ${number(item.confirmed_query_page.impressions)} impressions and ${number(item.confirmed_query_page.clicks)} clicks. Average position: ${item.confirmed_query_page.average_position}.` },
         el("a", { href: item.confirmed_query_page.url, target: "_blank", rel: "noopener noreferrer", text: item.confirmed_query_page.url })) : null,
-      el("h4", { text: "Site pages sharing URL words · check existing coverage" }), pageList,
-      el("h4", { text: "Articles in this collection sharing title words" }), articleList,
-      form));
+      el("section", { class: "idea-evidence" }, el("h4", { text: "Check your existing pages" }), el("p", { class: "context-note", text: "These page URLs share words with the topic. Their clicks and impressions are for all searches, not only this topic." }), pageList, reviewButton, pageReview),
+      form, briefButton, briefArea));
   }
 
+  const shortlistItems = el("div", { class: "topic-shortlist-items" });
+  for (const item of result.candidates) {
+    const button = el("button", { class: "topic-shortlist-item", type: "button", "aria-pressed": "false",
+      onclick: () => {
+        showTopic(item.query);
+        detail.scrollIntoView({ behavior: "smooth", block: "start" });
+      } },
+      el("strong", { text: item.query }),
+      el("span", { text: number(item.impressions) + " search impressions · " + number(item.clicks) + " clicks" }),
+      el("small", { text: item.planner_match === "exact" ? "Exact Planner phrase" : "Related Planner wording · review intent" }),
+      el("em", { text: item.related_articles.length
+        ? "Possible pillar to inspect: " + item.related_articles[0].title + " (title-word match)"
+        : "No matching article title · choose or plan a pillar after checking the site" }));
+    buttons.set(item.query, [button]);
+    shortlistItems.append(button);
+  }
+  shortlist.append(shortlistItems);
   for (const group of groups) {
     const namesInGroup = group.queries.filter((query) => byQuery.has(query));
     if (!namesInGroup.length) continue;
@@ -905,7 +1150,7 @@ function renderIdeas(result, preferredQuery = state.selectedIdeaQuery) {
         onclick: () => showTopic(query) }, el("span", { text: query }),
         recorded?.chosen ? el("small", { text: "Selected" }) : recorded?.decision && recorded.decision !== "undecided"
           ? el("small", { text: recorded.decision === "refresh" ? "Review page" : recorded.decision === "new" ? "New page" : "On hold" }) : null);
-      buttons.set(query, button);
+      buttons.get(query)?.push(button);
       return button;
     };
     graph.append(el("section", { class: "topic-group", "aria-label": `Word-linked group: ${group.label}` },
@@ -920,9 +1165,12 @@ function renderIdeas(result, preferredQuery = state.selectedIdeaQuery) {
     detail.scrollIntoView({ behavior: "smooth", block: "start" });
   }, "topic");
   const list = el("details", { class: "topic-list" },
-    el("summary", { text: "Browse all topics as a list" }), graph);
-  root.append(plot, list, detail);
-  showTopic(byQuery.has(preferredQuery) ? preferredQuery : result.candidates[0].query);
+    el("summary", { text: "Browse word-linked groups as a list" }), graph);
+  const topicMap = el("details", { class: "topic-map-disclosure" },
+    el("summary", { text: "Explore the topic map (optional)" }), plot, list);
+  root.append(steps, shortlist, detail, topicMap);
+  const savedChoice = result.candidates.find((item) => result.decisions?.[item.query]?.chosen);
+  showTopic(byQuery.has(preferredQuery) ? preferredQuery : savedChoice?.query || result.candidates[0].query);
 }
 
 async function renderEvaluation() {
@@ -956,7 +1204,11 @@ document.querySelectorAll("dialog").forEach((dialog) => {
   dialog.addEventListener("cancel", (event) => { if (!mayClose(dialog)) event.preventDefault(); else { const form = dialog.querySelector("form"); if (form) form.dataset.dirty = "false"; } });
 });
 window.addEventListener("beforeunload", (event) => {
-  if (document.querySelector('dialog[open] form[data-dirty="true"]')) { event.preventDefault(); event.returnValue = ""; }
+  if (document.querySelector('dialog[open] form[data-dirty="true"]') ||
+      document.querySelector('.draft-status')?.textContent === "Unsaved changes" ||
+      document.querySelector('.brief-plan-status')?.textContent === "Unsaved plan changes") {
+    event.preventDefault(); event.returnValue = "";
+  }
 });
 $(".examples").addEventListener("click", (event) => { const button = event.target.closest("[data-example]"); if (button) { $("#search-query").value = button.dataset.example; $("#search-form").requestSubmit(); } });
 $("#search-form").addEventListener("submit", (event) => {
@@ -987,6 +1239,8 @@ $("#clusters-form").addEventListener("submit", (event) => {
 });
 $("#ideas-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (state.lastIdeas && Object.keys(state.lastIdeas.decisions || {}).length &&
+      !confirm("Uploading different reports can replace saved topic choices, plans and drafts. Continue?")) return;
   task("Validating and saving your search reports…", async () => {
     const [queries_csv, pages_csv, planner_csv, page_report_zip_base64] = await Promise.all([
       readIdeasFile($("#ideas-queries")), readIdeasFile($("#ideas-pages")),

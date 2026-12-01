@@ -8,8 +8,8 @@
   <title>Semantic Content Analyser</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="preload" href="/static/fonts/InstrumentSans.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="/static/styles.css?v=map-readability-20261130">
-  <script src="/static/app.js?v=map-readability-20261130" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=page-review-choices-20261201">
+  <script src="/static/app.js?v=page-review-choices-20261201" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -46,7 +46,7 @@
           <p id="home-website-unavailable" class="notice" hidden>Website import is unavailable on this installation. You can import a CSV or explore the current articles instead.</p>
         </form>
         <div class="home-alternatives"><button id="home-import" class="text-button" type="button">Import a CSV instead</button></div></section></div>
-        <nav class="feature-explainer" aria-label="Analysis tools"><a class="feature-card" href="#search" data-view="search" aria-labelledby="home-search-title"><h2 id="home-search-title">Search articles</h2><p>Find articles by meaning.</p></a><a class="feature-card" href="#links" data-view="links" aria-labelledby="home-links-title"><h2 id="home-links-title">Link opportunities</h2><p>Review potentially useful internal links.</p></a><a class="feature-card" href="#overlap" data-view="overlap" aria-labelledby="home-overlap-title"><h2 id="home-overlap-title">Content overlap</h2><p>Compare articles that may cover similar subjects.</p></a><a class="feature-card" href="#clusters" data-view="clusters" aria-labelledby="home-clusters-title"><h2 id="home-clusters-title">Topic clusters</h2><p>Map related articles and choose a pillar.</p></a></nav>
+        <nav class="feature-explainer" aria-label="Analysis tools"><a class="feature-card" href="#search" data-view="search" aria-labelledby="home-search-title"><h2 id="home-search-title">Search articles</h2><p>Find articles by meaning.</p></a><a class="feature-card" href="#links" data-view="links" aria-labelledby="home-links-title"><h2 id="home-links-title">Link opportunities</h2><p>Review potentially useful internal links.</p></a><a class="feature-card" href="#overlap" data-view="overlap" aria-labelledby="home-overlap-title"><h2 id="home-overlap-title">Content overlap</h2><p>Compare articles that may cover similar subjects.</p></a><a class="feature-card" href="#clusters" data-view="clusters" aria-labelledby="home-clusters-title"><h2 id="home-clusters-title">Content planning</h2><p>Choose a topic and pillar, then write a draft.</p></a></nav>
         <ol class="home-workflow" aria-label="How it works"><li><strong>Choose your articles</strong><span>Select up to 40 public pages.</span></li><li><strong>Check the source text</strong><span>Review what will be analysed.</span></li><li><strong>Explore the connections</strong><span>Inspect evidence before deciding.</span></li></ol>
         <p class="home-privacy">This tool assists editorial decisions. It never inserts links, merges articles or changes your website. Only analyse content you are authorised to use.</p>
       </section>
@@ -55,7 +55,8 @@
         <a class="nav-item active" data-view="search" href="#search"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>Search articles</a>
         <a class="nav-item" data-view="links" href="#links"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m8 12 4-4m-5 6-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m0 8a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-1 1" transform="translate(1 1) scale(.9)"/></svg>Link opportunities</a>
         <a class="nav-item" data-view="overlap" href="#overlap"><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="10" height="13" rx="2"/><rect x="8" y="5" width="10" height="13" rx="2"/></svg>Content overlap</a>
-        <a class="nav-item" data-view="clusters" href="#clusters"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="4" cy="10" r="2"/><circle cx="16" cy="4" r="2"/><circle cx="16" cy="16" r="2"/><path d="m6 9 8-4m-8 6 8 4"/></svg>Topic clusters</a>
+        <a class="nav-item" data-view="clusters" href="#clusters"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="4" cy="10" r="2"/><circle cx="16" cy="4" r="2"/><circle cx="16" cy="16" r="2"/><path d="m6 9 8-4m-8 6 8 4"/></svg>Content planning</a>
+        <a class="nav-item" data-view="writing" href="#writing"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 16h3l9-9-3-3-9 9v3Zm8-11 3 3M3 18h14"/></svg>Content writing</a>
         <a class="text-button analyse-another" data-view="home" href="#home">Analyse another website</a>
       </nav>
       <section id="view-search" class="view" hidden>
@@ -85,13 +86,9 @@
         <div class="notice">The threshold filters passage pairs by cosine similarity. High similarity does not establish duplicate content or keyword cannibalisation. Check purpose and unique information before any editorial action.</div><div id="overlap-results" class="empty-state"><span class="empty-symbol" aria-hidden="true">≋</span><h2>Find the shared ground.</h2><p>Compare passages, then inspect what each article contributes. The threshold controls which pairs appear.</p></div>
       </section>
       <section id="view-clusters" class="view" hidden>
-        <div class="page-heading"><div><h1>See how your content connects</h1><p>Explore related articles and the search phrases people used to find your website. Review the examples before making content decisions.</p></div><span class="view-note">Topic clusters</span></div>
-        <div class="cluster-section-intro"><div><h2>Article groups</h2><p>See which articles discuss related subjects. Read the examples before deciding whether they belong together.</p></div><span>1 / 2</span></div>
-        <form id="clusters-form" class="control-panel"><label>How closely should articles match?<input id="clusters-threshold" type="number" min="0.40" max="1" step="0.05" value="0.60" required></label><button class="button primary" type="submit">Map articles</button></form>
-        <p class="context-note">Start at 0.60. A higher number makes fewer, tighter groups; a lower number makes broader groups. The number does not predict traffic or tell you which article should lead a group.</p>
-        <div id="clusters-results" aria-live="polite" class="empty-state"><h2>Map your articles</h2><p>Run the map to see which articles discuss similar subjects. You decide which, if any, should be the main article for a group.</p></div>
+        <div class="page-heading"><div><h1>Plan your next article</h1><p>Use your search reports to find a topic, decide where it belongs on your website, then write a draft you can review.</p></div><span class="view-note">Content planning</span></div>
         <section class="ideas-panel" aria-labelledby="ideas-heading">
-          <div class="cluster-section-intro"><div><h2 id="ideas-heading">Topics from search data</h2><p>Bring Search Console and Keyword Planner reports together to inspect possible content ideas.</p></div><span>2 / 2</span></div>
+          <div class="cluster-section-intro"><div><h2 id="ideas-heading">Start with search data</h2><p>Bring Search Console and Keyword Planner reports together to inspect possible content ideas.</p></div></div>
           <p class="ideas-help">Choose the three required CSV files below. The ZIP is optional: it can confirm which searches showed one particular page. Reports and choices stay in this temporary workspace until it expires or your articles change.</p>
           <form id="ideas-form">
             <label>Search Console queries <span class="field-optional">Required · Queries.csv</span><input id="ideas-queries" type="file" accept=".csv,text/csv" required></label>
@@ -103,6 +100,16 @@
           <p class="context-note">This first version finds research-style search queries with exact or related Planner terms, then checks current article titles for possible coverage. Review intent and existing pages before deciding what to write.</p>
           <div id="ideas-results" aria-live="polite" class="empty-state"><h3>Add both search data sources</h3><p>Choose the three exports above to inspect possible topics. Your articles and link reviews will stay unchanged.</p></div>
         </section>
+        <section class="article-map-section" aria-label="Article similarity map">
+          <div class="cluster-section-intro"><div><h2>Explore current article groups</h2><p>Optional: compare existing articles by meaning. This map can help you inspect possible pillar pages, but it does not choose one for you.</p></div></div>
+          <form id="clusters-form" class="control-panel"><label>How closely should articles match?<input id="clusters-threshold" type="number" min="0.40" max="1" step="0.05" value="0.60" required></label><button class="button primary" type="submit">Map articles</button></form>
+          <p class="context-note">Start at 0.60. A higher number makes fewer, tighter groups; a lower number makes broader groups. The number does not predict traffic or tell you which article should lead a group.</p>
+          <div id="clusters-results" aria-live="polite" class="empty-state"><h2>Map your articles</h2><p>Run the map to see which articles discuss similar subjects. You decide which, if any, should be the main article for a group.</p></div>
+        </section>
+      </section>
+      <section id="view-writing" class="view" hidden>
+        <div class="page-heading"><div><h1>Content writing</h1><p>Plan your topic, then write and export your article.</p></div></div>
+        <div class="writing-start"><h2>Start with a topic</h2><p>Choose a topic in Content planning, decide whether to create or update a page, and save its pillar plan. Your editable draft will then appear in the topic brief.</p><a class="button primary" href="#clusters" data-view="clusters">Go to content planning</a><p class="context-note">The editor is for writing your own draft. It does not generate or publish an article.</p></div>
       </section>
       <section id="view-collection" class="view" hidden>
         <div class="page-heading"><div><h1>Article collection</h1><p id="collection-count">Loading collection…</p><p id="collection-origin" class="context-note"></p></div><div class="heading-actions"><a class="button primary" data-view="search" href="#search">Explore analysis</a><a class="button" href="/api/articles/export">Export CSV</a></div></div>

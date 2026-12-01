@@ -107,6 +107,43 @@ class ContentIdeaDecisionRequest(BaseModel):
         return self
 
 
+class ContentBriefRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    dataset_hash: str = Field(pattern=r'^[a-f0-9]{64}$')
+    query: str = Field(min_length=2, max_length=200)
+
+
+class ContentBriefSaveRequest(ContentBriefRequest):
+    focus_keyword: str = Field(min_length=2, max_length=200)
+    seo_title: str = Field(min_length=1, max_length=120)
+    slug: str = Field(default='', max_length=120, pattern=r'^[a-z0-9-]*$')
+    meta_description: str = Field(default='', max_length=200)
+    existing_url: str = Field(default='', max_length=2048)
+    outline_notes: str = Field(default='', max_length=3000)
+    pillar_mode: Literal['undecided', 'existing', 'new'] = 'undecided'
+    pillar_id: str = Field(default='', max_length=64, pattern=r'^[A-Za-z0-9_-]*$')
+    pillar_title: str = Field(default='', max_length=120)
+
+    @model_validator(mode='after')
+    def valid_pillar(self):
+        if self.pillar_mode == 'existing' and not self.pillar_id:
+            raise ValueError('Choose an existing article as the proposed pillar.')
+        if self.pillar_mode == 'existing' and self.pillar_title:
+            raise ValueError('Clear the new-pillar title when choosing an existing article.')
+        if self.pillar_mode == 'new' and len(self.pillar_title) < 3:
+            raise ValueError('Give the proposed new pillar a title.')
+        if self.pillar_mode == 'new' and self.pillar_id:
+            raise ValueError('Clear the existing-pillar selection when planning a new one.')
+        if self.pillar_mode == 'undecided' and (self.pillar_id or self.pillar_title):
+            raise ValueError('Clear the pillar fields or choose a pillar plan.')
+        return self
+
+
+class ContentDraftSaveRequest(ContentBriefRequest):
+    plan_fingerprint: str = Field(pattern=r'^[a-f0-9]{24}$')
+    draft_body: str = Field(default='', max_length=20000)
+
+
 class ImportRequest(BaseModel):
     csv_text: str = Field(min_length=1, max_length=1500000)
 

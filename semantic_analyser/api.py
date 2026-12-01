@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from .config import ROOT, Settings
 from .collections import PreflightUnavailable
 from .engine import AnalysisEngine
-from .schemas import (Article, ClusterRequest, ClusterPillarRequest, ClusterPairRequest, ContentIdeasRequest, ContentIdeaDecisionRequest, ImportRequest, LinkRequest, LoginRequest, OverlapRequest,
+from .schemas import (Article, ClusterRequest, ClusterPillarRequest, ClusterPairRequest, ContentIdeasRequest, ContentIdeaDecisionRequest, ContentBriefRequest, ContentBriefSaveRequest, ContentDraftSaveRequest, ImportRequest, LinkRequest, LoginRequest, OverlapRequest,
                       ReviewRequest, SearchRequest, FetchRequest, WebsiteStart, WebsiteAction,
                       WebsiteSelection, WebsiteImport)
 from .storage import Store, demo_articles, parse_csv
@@ -31,7 +31,8 @@ from .fetch_policy import FetchError
 from .websites import WebsiteService
 from .demo_limits import DemoLimits
 from .egress_status import policy_status
-from .content_ideas import ExportError, suggest_topics
+from .content_ideas import ExportError, suggest_topics, _url
+from .content_briefs import brief_for, valid_existing_url, plan_fingerprint
 import sqlite3
 from typing import Literal
 
@@ -226,7 +227,7 @@ def create_app(settings=None, engine=None, fetcher=None):
                 if manager and manager._expired(entry):
                     raise HTTPException(410, "Temporary workspace expired. Reload to start a new one.")
                 if manager and (request.url.path.startswith('/api/articles') or request.url.path in {
-                        '/api/reviews', '/api/website/import', '/api/content-ideas/save', '/api/content-ideas/decision'}):
+                        '/api/reviews', '/api/website/import', '/api/content-ideas/save', '/api/content-ideas/decision', '/api/content-ideas/brief/save', '/api/content-ideas/brief/draft'}):
                     # May run inside a SQLite transaction. Never take manager.lock:
                     # an acquiring request can hold it while updating last-used metadata.
                     manager.check_storage(entry)
@@ -474,6 +475,36 @@ def create_app(settings=None, engine=None, fetcher=None):
         result = await execute(request, operation)
         return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
+    @app.post('/api/content-ideas/page-review')
+    async def review_idea_pages(data: ContentBriefRequest, request: Request):
+        def operation(entry, control):
+            revision = entry.store.revision()
+            saved = entry.store.search_data(revision)
+            if saved is None or saved['dataset_hash'] != data.dataset_hash:
+                raise HTTPException(409, 'The saved reports changed. Reload the topics.')
+            source = ContentIdeasRequest.model_validate(saved['payload'])
+            articles = entry.store.articles()
+            result = suggest_topics(articles, source.queries_csv, source.pages_csv,
+                                    source.planner_csv, control.check, source.page_report_zip_base64)
+            candidate = next((item for item in result['candidates'] if item['query'] == data.query), None)
+            if candidate is None:
+                raise HTTPException(422, 'Choose a topic shown in the current map.')
+            page_urls = {_url(page['url']) for page in candidate['matching_page_urls']}
+            available = [article for article in articles if article.url and _url(article.url) in page_urls]
+            matches = entry.engine.search(articles, data.query, 'embeddings', len(articles), 0) if articles else []
+            control.check()
+            by_id = {item['id']: item for item in matches}
+            by_url = {_url(article.url): article for article in available}
+            pages = []
+            for page in candidate['matching_page_urls']:
+                article = by_url.get(_url(page['url']))
+                match = by_id.get(article.id) if article else None
+                pages.append({'url': page['url'], 'match': match,
+                              'status': 'matched' if match else 'no_positive_match' if article else 'not_imported'})
+            return {'pages': pages, 'collection_matches': matches[:3], 'article_count': len(articles),
+                    'collection_revision': revision}
+        return JSONResponse(await execute(request, operation), headers={'Cache-Control': 'no-store'})
+
     @app.post('/api/content-ideas/decision')
     async def save_content_idea_decision(data: ContentIdeaDecisionRequest, request: Request):
         def operation(entry, control):
@@ -494,6 +525,86 @@ def create_app(settings=None, engine=None, fetcher=None):
                     'collection_revision': revision, 'dataset_hash': data.dataset_hash}
         result = await execute(request, operation)
         return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    def selected_brief(entry, control, data):
+        revision = entry.store.revision()
+        saved = entry.store.search_data(revision)
+        if saved is None or saved['dataset_hash'] != data.dataset_hash:
+            raise HTTPException(409, 'The saved reports changed. Reload the topic map.')
+        choice = entry.store.topic_decisions(revision, data.dataset_hash).get(data.query)
+        if not choice or not choice['chosen'] or choice['decision'] not in {'new', 'refresh'}:
+            raise HTTPException(409, 'Select and save a new-page or existing-page topic first.')
+        source = ContentIdeasRequest.model_validate(saved['payload'])
+        result = suggest_topics(entry.store.articles(), source.queries_csv,
+                                source.pages_csv, source.planner_csv, control.check,
+                                source.page_report_zip_base64)
+        candidate = next((item for item in result['candidates'] if item['query'] == data.query), None)
+        if candidate is None:
+            raise HTTPException(409, 'The topic is no longer in the current report.')
+        return revision, candidate, source, choice, result['matched_hosts'][0]
+
+    @app.post('/api/content-ideas/brief')
+    async def content_brief(data: ContentBriefRequest, request: Request):
+        def operation(entry, control):
+            revision, candidate, source, choice, site = selected_brief(entry, control, data)
+            fields = entry.store.content_brief(revision, data.dataset_hash, data.query)
+            brief = brief_for(candidate, choice['decision'], source.pages_csv, site, fields,
+                              entry.store.articles())
+            brief.pop('available_page_urls')
+            return {**brief,
+                    'collection_revision': revision, 'dataset_hash': data.dataset_hash,
+                    'plan_fingerprint': plan_fingerprint(brief['fields']) if fields is not None else '',
+                    'saved': fields is not None}
+        return JSONResponse(await execute(request, operation), headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/content-ideas/brief/save')
+    async def save_content_brief(data: ContentBriefSaveRequest, request: Request):
+        def operation(entry, control):
+            revision, candidate, source, choice, site = selected_brief(entry, control, data)
+            brief = brief_for(candidate, choice['decision'], source.pages_csv, site,
+                              articles=entry.store.articles())
+            fields = data.model_dump(exclude={'dataset_hash', 'query'})
+            if choice['decision'] == 'refresh' and not fields['existing_url']:
+                raise HTTPException(422, 'Choose an existing page from the uploaded Pages report.')
+            if choice['decision'] == 'new' and fields['existing_url']:
+                raise HTTPException(422, 'A new-page brief cannot select an existing page.')
+            if not valid_existing_url(fields['existing_url'], brief['available_page_urls']):
+                raise HTTPException(422, 'Choose a page from the uploaded Pages report.')
+            if fields['pillar_mode'] == 'existing' and fields['pillar_id'] not in {
+                    article['id'] for article in brief['pillar_candidates']}:
+                raise HTTPException(422, 'Choose an article from this website as the proposed pillar.')
+            prior = entry.store.content_brief(revision, data.dataset_hash, data.query) or {}
+            same_pillar = all(prior.get(key, '') == fields[key] for key in
+                              ('pillar_mode', 'pillar_id', 'pillar_title'))
+            fields['draft_body'] = prior.get('draft_body', '') if same_pillar else ''
+            entry.store.save_content_brief(revision, data.dataset_hash, data.query, fields, control.check)
+            brief = brief_for(candidate, choice['decision'], source.pages_csv, site, fields,
+                              entry.store.articles())
+            brief.pop('available_page_urls')
+            return {**brief,
+                    'collection_revision': revision, 'dataset_hash': data.dataset_hash,
+                    'plan_fingerprint': plan_fingerprint(fields), 'saved': True}
+        return JSONResponse(await execute(request, operation), headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/content-ideas/brief/draft')
+    async def save_content_draft(data: ContentDraftSaveRequest, request: Request):
+        def operation(entry, control):
+            revision = entry.store.revision()
+            saved = entry.store.search_data(revision)
+            choice = entry.store.topic_decisions(revision, data.dataset_hash).get(data.query)
+            if (saved is None or saved['dataset_hash'] != data.dataset_hash or
+                    not choice or not choice['chosen'] or choice['decision'] not in {'new', 'refresh'}):
+                raise HTTPException(409, 'The selected topic changed. Reload its brief.')
+            fields = entry.store.content_brief(revision, data.dataset_hash, data.query)
+            if not fields or fields.get('pillar_mode') not in {'existing', 'new'}:
+                raise HTTPException(409, 'Choose and save a pillar plan before writing.')
+            if data.plan_fingerprint != plan_fingerprint(fields):
+                raise HTTPException(409, 'The content plan changed. Reload it before saving this draft.')
+            fields['draft_body'] = data.draft_body
+            entry.store.save_content_brief(revision, data.dataset_hash, data.query, fields, control.check)
+            return {'saved': True, 'draft_body': data.draft_body,
+                    'collection_revision': revision, 'dataset_hash': data.dataset_hash}
+        return JSONResponse(await execute(request, operation), headers={'Cache-Control': 'no-store'})
 
     @app.post("/api/clusters/pillar")
     async def cluster_pillar(data: ClusterPillarRequest, request: Request):
